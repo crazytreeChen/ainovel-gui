@@ -25,10 +25,10 @@ const state = {
   activeWritingBookId: '',
   /** 最近一次创作进程退出码 */
   lastWritingExitCode: null,
-  /** 检查点文件替代路径 */
-  cpPathAlt: null,
   /** 质量审查取消标记 */
   auditCanceled: false,
+  runtimeSyncBookId: '',
+  runtimeSyncDir: '',
 }
 
 // ── 数据库 ──

@@ -8,6 +8,7 @@ const { createLogger } = require('../logger')
 const { join } = require('path')
 const { existsSync, mkdirSync, readFileSync } = require('fs')
 const { spawn } = require('child_process')
+const { createStreamParser } = require('../runtime-stream')
 
 const log = createLogger('ipc:writing')
 
@@ -55,47 +56,14 @@ function register(ipcMain: Electron.IpcMain) {
     if (!existsSync(cwd)) mkdirSync(cwd, { recursive: true })
     state.outputDir = cwd
     state.activeWritingBookId = bookId || ''
+    state.runtimeSyncBookId = state.activeWritingBookId
+    state.runtimeSyncDir = cwd
     state.lastWritingExitCode = null
     const args = ['--headless']
     if (state.configPath) args.push('--config', state.configPath)
     try {
       state.ainovelProcess = spawn(binary, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env } })
-      let stderrData = ''
-      state.ainovelProcess.stderr.on('data', (data: any) => {
-        const text = data.toString(); stderrData += text
-        parseStderr(text)
-      })
-      let streamMode = 'content', streamBuf = '', streamTimer: ReturnType<typeof setTimeout> | null = null
-      state.ainovelProcess.stdout.on('data', (data: any) => {
-        const text = data.toString()
-        const clean = text.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '')
-        if (!clean || !state.mainWindow || state.mainWindow.isDestroyed()) return
-        const tIdx = clean.indexOf('[T]'), cIdx = clean.indexOf('[C]')
-        if (tIdx >= 0 || cIdx >= 0) {
-          if (streamBuf && streamBuf.trim()) { state.mainWindow.webContents.send('stream-output', JSON.stringify({type: streamMode, text: streamBuf.trim()})); streamBuf = '' }
-          if (tIdx >= 0) streamMode = 'thinking'
-          if (cIdx >= 0) streamMode = 'content'
-          const idx = tIdx >= 0 ? tIdx + 3 : cIdx + 3
-          const rest = clean.substring(idx).trim()
-          if (rest) streamBuf = rest
-        } else { streamBuf += clean }
-        if (streamBuf.length > 100 && streamBuf.trim()) { state.mainWindow.webContents.send('stream-output', JSON.stringify({type: streamMode, text: streamBuf.trim()})); streamBuf = '' }
-        if (!streamTimer) { streamTimer = setTimeout(() => { streamTimer = null; if (streamBuf && streamBuf.trim()) { state.mainWindow.webContents.send('stream-output', JSON.stringify({type: streamMode, text: streamBuf.trim()})); streamBuf = '' } }, 500) }
-      })
-      state.ainovelProcess.on('exit', (code: number | null) => {
-        state.lastWritingExitCode = code
-        state.ainovelProcess = null
-        stopRuntimeSync()
-        if (code !== 0 && stderrData) log.error('start-writing:exit', { code, stderr: stderrData.slice(-2000) })
-        sendProcessExited(code)
-      })
-      state.ainovelProcess.on('error', (err: Error) => {
-        log.error('start-writing:error', err.message)
-        state.lastWritingExitCode = -1
-        state.ainovelProcess = null
-        stopRuntimeSync()
-        sendProcessExited(-1)
-      })
+      attachProcessLifecycle(state.ainovelProcess, 'start-writing')
       startRuntimeSync()
       return true
     } catch (e: any) { log.error('start-writing:spawn', e); return false }
@@ -120,45 +88,14 @@ function register(ipcMain: Electron.IpcMain) {
     if (outputParent !== cwd && existsSync(join(outputParent, 'output'))) cwd = outputParent
     state.outputDir = cwd
     state.activeWritingBookId = bookId || ''
+    state.runtimeSyncBookId = state.activeWritingBookId
+    state.runtimeSyncDir = cwd
     state.lastWritingExitCode = null
     const args = ['--headless']
     if (state.configPath) args.push('--config', state.configPath)
     try {
       state.ainovelProcess = spawn(binary, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env } })
-      let stderrData = ''
-      state.ainovelProcess.stderr.on('data', (data: any) => {
-        const text = data.toString(); stderrData += text
-        parseStderr(text)
-      })
-      let streamMode = 'content', streamBuf = '', streamTimer: ReturnType<typeof setTimeout> | null = null
-      state.ainovelProcess.stdout.on('data', (data: any) => {
-        const text = data.toString()
-        const clean = text.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '')
-        if (!clean || !state.mainWindow || state.mainWindow.isDestroyed()) return
-        const tIdx = clean.indexOf('[T]'), cIdx = clean.indexOf('[C]')
-        if (tIdx >= 0 || cIdx >= 0) {
-          if (streamBuf && streamBuf.trim()) { state.mainWindow.webContents.send('stream-output', JSON.stringify({type: streamMode, text: streamBuf.trim()})); streamBuf = '' }
-          if (tIdx >= 0) streamMode = 'thinking'
-          if (cIdx >= 0) streamMode = 'content'
-          const idx = tIdx >= 0 ? tIdx + 3 : cIdx + 3
-          const rest = clean.substring(idx).trim()
-          if (rest) streamBuf = rest
-        } else { streamBuf += clean }
-        if (streamBuf.length > 100 && streamBuf.trim()) { state.mainWindow.webContents.send('stream-output', JSON.stringify({type: streamMode, text: streamBuf.trim()})); streamBuf = '' }
-        if (!streamTimer) { streamTimer = setTimeout(() => { streamTimer = null; if (streamBuf && streamBuf.trim()) { state.mainWindow.webContents.send('stream-output', JSON.stringify({type: streamMode, text: streamBuf.trim()})); streamBuf = '' } }, 500) }
-      })
-      state.ainovelProcess.on('exit', (code: number | null) => {
-        if (code !== 0 && stderrData) log.error('resume exit:', code, stderrData)
-        state.lastWritingExitCode = code
-        stopRuntimeSync(); state.ainovelProcess = null
-        sendProcessExited(code)
-      })
-      state.ainovelProcess.on('error', (err: Error) => {
-        log.error('resume-writing:error', err.message)
-        state.lastWritingExitCode = -1
-        stopRuntimeSync(); state.ainovelProcess = null
-        sendProcessExited(-1)
-      })
+      attachProcessLifecycle(state.ainovelProcess, 'resume-writing')
       startRuntimeSync()
       return true
     } catch (e: any) { log.error('resume-writing:spawn', e); return false }
@@ -251,46 +188,14 @@ function register(ipcMain: Electron.IpcMain) {
     if (!existsSync(cwd)) { mkdirSync(cwd, { recursive: true }); return false }
     state.outputDir = cwd
     state.activeWritingBookId = bookId || ''
+    state.runtimeSyncBookId = state.activeWritingBookId
+    state.runtimeSyncDir = cwd
     state.lastWritingExitCode = null
     const args = ['--headless']
     if (state.configPath) args.push('--config', state.configPath)
     try {
       state.ainovelProcess = spawn(binary, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env } })
-      const { join: pJoin } = require('path')
-      let stderrData = ''
-      state.ainovelProcess.stderr.on('data', (data: any) => {
-        const text = data.toString(); stderrData += text
-        parseStderr(text)
-      })
-      let streamMode = 'content', streamBuf = '', streamTimer: ReturnType<typeof setTimeout> | null = null
-      state.ainovelProcess.stdout.on('data', (data: any) => {
-        const text = data.toString()
-        const clean = text.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '')
-        if (!clean || !state.mainWindow || state.mainWindow.isDestroyed()) return
-        const tIdx = clean.indexOf('[T]'), cIdx = clean.indexOf('[C]')
-        if (tIdx >= 0 || cIdx >= 0) {
-          if (streamBuf && streamBuf.trim()) { state.mainWindow.webContents.send('stream-output', JSON.stringify({type: streamMode, text: streamBuf.trim()})); streamBuf = '' }
-          if (tIdx >= 0) streamMode = 'thinking'
-          if (cIdx >= 0) streamMode = 'content'
-          const idx = tIdx >= 0 ? tIdx + 3 : cIdx + 3
-          const rest = clean.substring(idx).trim()
-          if (rest) streamBuf = rest
-        } else { streamBuf += clean }
-        if (streamBuf.length > 100 && streamBuf.trim()) { state.mainWindow.webContents.send('stream-output', JSON.stringify({type: streamMode, text: streamBuf.trim()})); streamBuf = '' }
-        if (!streamTimer) { streamTimer = setTimeout(() => { streamTimer = null; if (streamBuf && streamBuf.trim()) { state.mainWindow.webContents.send('stream-output', JSON.stringify({type: streamMode, text: streamBuf.trim()})); streamBuf = '' } }, 500) }
-      })
-      state.ainovelProcess.on('exit', (code: number | null) => {
-        if (code !== 0 && stderrData) log.error('confirm-continue-writing exit:', code, stderrData)
-        state.lastWritingExitCode = code
-        stopRuntimeSync(); state.ainovelProcess = null; pendingUserConfirm = false
-        sendProcessExited(code)
-      })
-      state.ainovelProcess.on('error', (err: Error) => {
-        log.error('confirm-continue-writing:error', err.message)
-        state.lastWritingExitCode = -1
-        stopRuntimeSync(); state.ainovelProcess = null; pendingUserConfirm = false
-        sendProcessExited(-1)
-      })
+      attachProcessLifecycle(state.ainovelProcess, 'confirm-continue-writing', () => { pendingUserConfirm = false })
       startRuntimeSync()
       return true
     } catch (e: any) { log.error('confirm-continue-writing:spawn', e); return false }
@@ -299,28 +204,34 @@ function register(ipcMain: Electron.IpcMain) {
   // ── 运行时读取（快照/事件/章节）──
   ipcMain.handle('get-snapshot', createSnapshotHandler())
   ipcMain.handle('get-events', createEventsHandler())
-  ipcMain.handle('clear-events', () => {
+  ipcMain.handle('clear-events', (_e: Electron.IpcMainInvokeEvent, bookId?: string) => {
+    if (bookId && bookId !== state.activeWritingBookId) return true
     state.engineEvents.length = 0
     return true
   })
-  ipcMain.handle('read-chapter', async (_e: Electron.IpcMainInvokeEvent, ch: string) => {
-    if (!state.outputDir) return ''
-    const bookDir = findActiveBookDir()
+  ipcMain.handle('read-chapter', async (_e: Electron.IpcMainInvokeEvent, ch: string, bookId?: string) => {
+    if (!/^\d+$/.test(String(ch)) || Number(ch) < 1 || Number(ch) > 1000000) return ''
+    const book = bookId ? getDB().getBook(bookId) : null
+    const rootDir = book?.workspace_dir || state.outputDir
+    if (!rootDir) return ''
+    const bookDir = findActiveBookDir(rootDir)
     if (!bookDir) return ''
     const f = join(bookDir, 'chapters', `${String(ch).padStart(2, '0')}.md`)
     if (!existsSync(f)) {
       const fallback1 = join(bookDir, 'output', 'novel', 'chapters', `${String(ch).padStart(2, '0')}.md`)
       if (existsSync(fallback1)) try { return readFileSync(fallback1, 'utf8') } catch (e: any) { return '' }
-      const fallback2 = join(state.outputDir, 'output', 'chapters', `${String(ch).padStart(2, '0')}.md`)
+      const fallback2 = join(rootDir, 'output', 'chapters', `${String(ch).padStart(2, '0')}.md`)
       if (existsSync(fallback2)) try { return readFileSync(fallback2, 'utf8') } catch (e: any) { return '' }
       return ''
     }
     try { return readFileSync(f, 'utf8') } catch (e: any) { return '' }
   })
 
-  ipcMain.handle('list-chapters', async () => {
-    if (!state.outputDir) return []
-    const bookDir = findActiveBookDir()
+  ipcMain.handle('list-chapters', async (_e: Electron.IpcMainInvokeEvent, bookId?: string) => {
+    const book = bookId ? getDB().getBook(bookId) : null
+    const rootDir = book?.workspace_dir || state.outputDir
+    if (!rootDir) return []
+    const bookDir = findActiveBookDir(rootDir)
     if (!bookDir) return []
     let chDir = join(bookDir, 'chapters')
     if (!existsSync(chDir)) {
@@ -380,6 +291,8 @@ function register(ipcMain: Electron.IpcMain) {
     try {
       state.outputDir = bookDir
       state.activeWritingBookId = id
+      state.runtimeSyncBookId = id
+      state.runtimeSyncDir = bookDir
       state.lastWritingExitCode = null
       state.ainovelProcess = spawn(binary, args, {
         cwd: bookDir,
@@ -387,51 +300,14 @@ function register(ipcMain: Electron.IpcMain) {
         env: { ...process.env },
       })
       
-      // 收集 stderr（事件日志）
-      let stderrData = ''
-      state.ainovelProcess.stderr.on('data', (data: any) => {
-        const text = data.toString(); stderrData += text
-        parseStderr(text)
-      })
-      
-      // 处理 stdout（流式输出）
-      let streamBuf = '', streamMode = 'content'
-      let streamTimer: ReturnType<typeof setTimeout> | null = null
-      state.ainovelProcess.stdout.on('data', (data: any) => {
-        const text = data.toString()
-        const clean = text.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '')
-        if (!clean || !state.mainWindow || state.mainWindow.isDestroyed()) return
-        const tIdx = clean.indexOf('[T]'), cIdx = clean.indexOf('[C]')
-        if (tIdx >= 0 || cIdx >= 0) {
-          if (streamBuf && streamBuf.trim()) { state.mainWindow.webContents.send('stream-output', JSON.stringify({ type: streamMode, text: streamBuf.trim() })); streamBuf = '' }
-          if (tIdx >= 0) streamMode = 'thinking'
-          if (cIdx >= 0) streamMode = 'content'
-          const idx = tIdx >= 0 ? tIdx + 3 : cIdx + 3
-          const rest = clean.substring(idx).trim()
-          if (rest) streamBuf = rest
-        } else { streamBuf += clean }
-        if (streamBuf.length > 100 && streamBuf.trim()) { state.mainWindow.webContents.send('stream-output', JSON.stringify({ type: streamMode, text: streamBuf.trim() })); streamBuf = '' }
-        if (!streamTimer) { streamTimer = setTimeout(() => { streamTimer = null; if (streamBuf && streamBuf.trim()) { state.mainWindow.webContents.send('stream-output', JSON.stringify({ type: streamMode, text: streamBuf.trim() })); streamBuf = '' } }, 500) }
-      })
-      
-      state.ainovelProcess.on('exit', (code: number | null) => {
-        state.lastWritingExitCode = code
-        stopRuntimeSync(); state.ainovelProcess = null
-        if (code !== 0 && stderrData) log.error('create-book-auto:exit', { code, stderr: stderrData.slice(-2000) })
-        sendProcessExited(code)
+      attachProcessLifecycle(state.ainovelProcess, 'create-book-auto', () => {
         // 尝试读取生成的书籍名称更新 SQLite
         try {
-          const progJson = readStoreJSON('meta/progress.json')
+          const progJson = readStoreJSON('meta/progress.json', bookDir)
           if (progJson?.novel_name) {
             getDB().updateBook(id, { name: progJson.novel_name, phase: progJson.phase || 'init' })
           }
         } catch (e: any) { log.error('create-book-auto:update-name', e) }
-      })
-      state.ainovelProcess.on('error', (err: Error) => {
-        log.error('create-book-auto:error', err.message)
-        state.lastWritingExitCode = -1
-        stopRuntimeSync(); state.ainovelProcess = null
-        sendProcessExited(-1)
       })
       
       startRuntimeSync()
@@ -506,7 +382,7 @@ function getBookForSnapshot(bookId?: string) {
 function getBookRuntimeDir(bookId?: string) {
   const book = getBookForSnapshot(bookId)
   if (book?.id && state.activeWritingBookId && book.id === state.activeWritingBookId) {
-    return findActiveBookDir() || state.outputDir || book.workspace_dir || null
+    return findActiveBookDir(state.runtimeSyncDir || state.outputDir) || state.runtimeSyncDir || book.workspace_dir || null
   }
   return book?.workspace_dir || state.outputDir || null
 }
@@ -516,7 +392,7 @@ function createSnapshotHandler() {
     const snap = createEmptySnapshot()
     const activeBook = getBookForSnapshot(bookId)
     const activeBookId = activeBook?.id || ''
-    const isAlive = state.ainovelProcess !== null && state.ainovelProcess.exitCode === null
+    const isAlive = state.ainovelProcess !== null && state.ainovelProcess.exitCode === null && activeBookId === state.activeWritingBookId
     snap.runtimeState = isAlive ? 'running' : 'idle'
     snap.isRunning = isAlive
     try {
@@ -535,20 +411,20 @@ function createSnapshotHandler() {
 }
 
 function createEventsHandler() {
-  return async () => {
-    if (state.engineEvents.length > 0) return [...state.engineEvents].slice(-500)
-    if (!state.outputDir) return []
-    const bookDir = findActiveBookDir()
+  return async (_e: Electron.IpcMainInvokeEvent, bookId?: string) => {
+    const targetBookId = bookId || state.activeWritingBookId
+    if (state.engineEvents.length > 0 && (!targetBookId || targetBookId === state.activeWritingBookId)) return [...state.engineEvents].slice(-500)
+    const book = targetBookId ? getDB().getBook(targetBookId) : null
+    const rootDir = book?.workspace_dir || state.outputDir
+    if (!rootDir) return []
+    const bookDir = findActiveBookDir(rootDir)
     if (!bookDir) return []
     const { existsSync, readFileSync } = require('fs')
     const { join } = require('path')
     const cpPath = join(bookDir, 'meta', 'checkpoints.jsonl')
-    if (!existsSync(cpPath)) {
-      const altPath = join(bookDir, 'output', 'meta', 'checkpoints.jsonl')
-      if (!existsSync(altPath)) return []
-      state.cpPathAlt = altPath
-    }
-    const finalPath = existsSync(cpPath) ? cpPath : state.cpPathAlt
+    const altPath = join(bookDir, 'output', 'meta', 'checkpoints.jsonl')
+    const finalPath = existsSync(cpPath) ? cpPath : existsSync(altPath) ? altPath : ''
+    if (!finalPath) return []
     try {
       const raw = readFileSync(finalPath || cpPath, 'utf8')
       return raw.split('\n').filter(Boolean).slice(-500).map((line: string) => {
@@ -830,27 +706,75 @@ function stopAinovelProcess() {
     state.engineEvents.length = 0
     delete state._lastStderrEvent
     stopRuntimeSync()
+    state.runtimeSyncBookId = ''
+    state.runtimeSyncDir = ''
   })
 }
 
 function getActiveWritingBookId() {
-  if (state.activeWritingBookId) return state.activeWritingBookId
-  try { return getDB().listBooks()?.[0]?.id || '' }
-  catch (e: any) { log.error('getActiveWritingBookId', e); return '' }
+  return state.activeWritingBookId || ''
 }
 
-function sendProcessExited(code: number | null) {
+function attachStreamOutput(proc: any) {
+  const parser = createStreamParser((chunk: any) => {
+    if (!state.mainWindow || state.mainWindow.isDestroyed()) return
+    state.mainWindow.webContents.send('stream-output', JSON.stringify(chunk))
+  })
+  proc.stdout.on('data', (data: any) => parser.push(data.toString()))
+  proc.on('close', () => parser.flush())
+}
+
+function attachProcessLifecycle(proc: any, label: string, onExit?: (code: number | null) => void) {
+  const bookId = state.activeWritingBookId
+  let stderrTail = ''
+  let stderrPending = ''
+  let settled = false
+  attachStreamOutput(proc)
+
+  proc.stderr.on('data', (data: any) => {
+    const text = stderrPending + data.toString()
+    const lines = text.split('\n')
+    stderrPending = lines.pop() || ''
+    stderrTail = (stderrTail + text).slice(-2000)
+    for (const line of lines) parseStderr(line)
+  })
+
+  const finish = (code: number | null, error?: Error) => {
+    if (settled) return
+    settled = true
+    const exitCode = error ? -1 : code
+    if (error) log.error(`${label}:error`, error.message)
+    state.lastWritingExitCode = exitCode
+    if (state.ainovelProcess === proc) {
+      state.ainovelProcess = null
+      stopRuntimeSync()
+      state.runtimeSyncBookId = ''
+      state.runtimeSyncDir = ''
+    }
+    if (exitCode !== 0 && stderrTail) log.error(`${label}:exit`, { code: exitCode, stderr: stderrTail })
+    onExit?.(exitCode)
+    sendProcessExited(exitCode, bookId)
+  }
+
+  proc.on('exit', (code: number | null) => {
+    if (stderrPending) parseStderr(stderrPending)
+    finish(code)
+  })
+  proc.on('error', (error: Error) => finish(-1, error))
+}
+
+function sendProcessExited(code: number | null, bookId = state.activeWritingBookId) {
   if (!state.mainWindow || state.mainWindow.isDestroyed()) return
   state.mainWindow.webContents.send('process-exited', {
     code,
-    bookId: state.activeWritingBookId || '',
+    bookId: bookId || '',
     pendingUserConfirm,
   })
 }
 
 let snapshotTimer: ReturnType<typeof setInterval> | null = null
 let runtimeSyncActive = false
-let chapterCache: { files: string[]; mtime: number } | null = null
+let chapterFileCache: Record<string, number> = {}
 /** JSON 规划文件 mtime 缓存，key=文件名，value=mtimeMs */
 let planFileCache: Record<string, number> = {}
 /** 上一轮同步时的 phase，用于检测 phase 跃迁 */
@@ -895,31 +819,32 @@ function startRuntimeSync() {
 /** 执行一轮运行时同步：进度 + 规划文件 + 推送到渲染进程 */
 function doRuntimeSync() {
   if (!state.mainWindow || state.mainWindow.isDestroyed()) return
-  if (!state.outputDir || state.outputDir.trim() === '') { return }
+  const runtimeDir = state.runtimeSyncDir
+  const bookId = state.runtimeSyncBookId
+  if (!runtimeDir || !bookId) return
   const { existsSync, readFileSync, readdirSync, statSync } = require('fs')
   const { join } = require('path')
-  const bookDir = findActiveBookDir()
+  const bookDir = findActiveBookDir(runtimeDir)
   if (!bookDir) return
   const db = getDB()
-  const bookId = getActiveWritingBookId()
 
   // 先同步规划数据，确保章节同步前已建立"章节号 → 标题"映射，
   // 否则首轮扫描会用到空的映射、回退到错误的标题来源。
   try { syncPlanningData(bookDir, db, bookId) } catch (e: any) { log.error('runtime-sync:planning', e) }
 
-  // 自动导入新章节（带目录 mtime 缓存，避免每次全扫）
+  // 按文件 mtime 同步章节；目录 mtime 在部分文件系统上不会可靠反映文件内容修改。
   const chDir = join(bookDir, 'chapters')
   if (existsSync(chDir)) {
     try {
-      const currentMtime = statSync(chDir).mtimeMs
-      if (chapterCache && chapterCache.mtime === currentMtime) {
-        // 目录未变更，跳过扫描
-      } else {
-        const files = readdirSync(chDir).filter((f: string) => f.endsWith('.md')).sort()
-        for (const file of files) {
+      const files = readdirSync(chDir).filter((f: string) => f.endsWith('.md')).sort()
+      const currentPaths = new Set(files.map((file: string) => join(chDir, file)))
+      for (const file of files) {
+        const filePath = join(chDir, file)
+        const fileMtime = statSync(filePath).mtimeMs
+        if (chapterFileCache[filePath] === fileMtime) continue
           const num = parseInt(file.replace('.md', ''), 10)
           if (!isNaN(num)) {
-            const content = readFileSync(join(chDir, file), 'utf8')
+            const content = readFileSync(filePath, 'utf8')
             const planned = lookupPlannedTitle(num)
             const fromContent = content.split('\n')[0]?.replace(/^#\s*/, '').trim() || ''
             // 优先用预定标题；预定缺失时，仅当首行"像标题"（非正文句子）才采用，
@@ -929,10 +854,10 @@ function doRuntimeSync() {
             if (planned && planned !== fromContent) {
               log.debug('runtime-sync:chapters 使用预定标题', { num, planned, fromContent })
             }
+            chapterFileCache[filePath] = fileMtime
           }
-        }
-        chapterCache = { files, mtime: currentMtime }
       }
+      for (const key of Object.keys(chapterFileCache)) if (!currentPaths.has(key)) delete chapterFileCache[key]
     } catch (e: any) { log.error('runtime-sync:chapters', e) }
   }
 

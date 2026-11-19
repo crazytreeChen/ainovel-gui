@@ -5,8 +5,10 @@ export {}
  */
 const { state, getDB, getAinovelBinary, GUI_DATA_DIR } = require('../context')
 const { createLogger } = require('../logger')
+const { validateBookId, validatePath } = require('../path-validator')
 const { join } = require('path')
-const { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync } = require('fs')
+const { existsSync, mkdirSync, readFileSync, readdirSync } = require('fs')
+const { atomicWriteFileSync, atomicWriteJsonSync } = require('../file-store')
 const { normalizeChapterMarkdown, getFirstMarkdownTitle, cleanChapterTitle } = require('../utils')
 
 const log = createLogger('ipc:workspace')
@@ -15,14 +17,18 @@ const log = createLogger('ipc:workspace')
 function writeJSON(dir: string, rel: string, data: any) {
   try {
     const content = rel.endsWith('.md') ? data : JSON.stringify(data, null, 2)
-    writeFileSync(join(dir, rel), content, 'utf8')
+    if (rel.endsWith('.md')) atomicWriteFileSync(join(dir, rel), content)
+    else atomicWriteJsonSync(join(dir, rel), data)
   } catch (e: any) { log.error(`writeJSON:${rel}`, e) }
 }
 
 function getBookDirById(id: string) {
+  try { validateBookId(id) } catch { return null }
   try {
     const book = getDB().getBook(id)
-    if (book?.workspace_dir) return book.workspace_dir
+    if (book?.workspace_dir) {
+      try { return validatePath(book.workspace_dir) } catch (e: any) { log.warn('getBookDirById:invalid-workspace', e?.message || e) }
+    }
   } catch (e: any) { log.error('getBookDirById', e) }
   return join(GUI_DATA_DIR, 'books', id)
 }
@@ -151,7 +157,7 @@ function register(ipcMain: Electron.IpcMain) {
     if (data.outline) writeJSON(dir, 'outline.json', data.outline)
     if (data.layeredOutline) writeJSON(dir, 'layered_outline.json', data.layeredOutline)
     if (data.compass) writeJSON(dir, 'compass.json', data.compass)
-    if (data.premise !== undefined) writeFileSync(join(dir, 'premise.md'), data.premise)
+    if (data.premise !== undefined) atomicWriteFileSync(join(dir, 'premise.md'), data.premise)
     return true
   })
 
@@ -159,13 +165,8 @@ function register(ipcMain: Electron.IpcMain) {
   ipcMain.handle('get-book-chapters', async (_e: Electron.IpcMainInvokeEvent, id: string) => {
     const dir = getBookDirById(id)
     if (!dir) return []
-    try {
-      const dbCh = getDB().listChapters(id)
-      if (dbCh?.length) return dbCh.map((c: any) => ({ num: c.num, title: c.title || `第${c.num}章`, wordCount: c.word_count || 0, status: c.status || 'completed' }))
-    } catch (e: any) { log.error('get-book-chapters:sqlite', e) }
     const chDir = getChaptersDir(id)
-    if (!chDir) return []
-    return readdirSync(chDir).filter((f: string) => f.endsWith('.md')).sort().map((file: string) => {
+    if (chDir) return readdirSync(chDir).filter((f: string) => f.endsWith('.md')).sort().map((file: string) => {
       const num = parseInt(file.replace('.md', ''), 10)
       if (isNaN(num)) return null
       try {
@@ -175,22 +176,24 @@ function register(ipcMain: Electron.IpcMain) {
         return { num, title, wordCount: content.length, status: 'completed' }
       } catch (e: any) { log.warn('get-chapters:read', e?.message || e); return { num, title: `第${num}章`, wordCount: 0, status: 'completed' } }
     }).filter(Boolean)
+    try {
+      const dbCh = getDB().listChapters(id)
+      return (dbCh || []).map((c: any) => ({ num: c.num, title: c.title || `第${c.num}章`, wordCount: c.word_count || 0, status: c.status || 'completed' }))
+    } catch (e: any) { log.error('get-book-chapters:sqlite', e); return [] }
   })
 
   ipcMain.handle('get-book-chapter', async (_e: Electron.IpcMainInvokeEvent, id: string, num: number) => {
     const dir = getBookDirById(id)
     if (!dir) return null
-    try {
-      const dbCh = getDB().getChapter(id, num)
-      const dbDraft = getDB().getDraft(id, num)
-      const dbPlan = getDB().getChapterPlan(id, num)
-      if (dbCh?.content) return { num, content: dbCh.content || '', draft: dbDraft?.content || '', plan: dbPlan, title: dbCh.title || '' }
-    } catch (e: any) { log.error('get-book-chapter:sqlite', e) }
     const chFile = join(dir, 'chapters', `${String(num).padStart(2, '0')}.md`)
     const draftFile = join(dir, 'drafts', `${String(num).padStart(2, '0')}.draft.md`)
     const planFile = join(dir, 'drafts', `${String(num).padStart(2, '0')}.plan.json`)
     let content = '', draft = '', plan = null
     if (existsSync(chFile)) content = readFileSync(chFile, 'utf8')
+    if (!content) {
+      const legacyFile = join(dir, 'output', 'novel', 'chapters', `${String(num).padStart(2, '0')}.md`)
+      if (existsSync(legacyFile)) content = readFileSync(legacyFile, 'utf8')
+    }
     if (existsSync(draftFile)) draft = readFileSync(draftFile, 'utf8')
     if (existsSync(planFile)) { try { plan = JSON.parse(readFileSync(planFile, 'utf8')) } catch (e: any) { log.error('get-chapter:plan', e) } }
     try {
@@ -198,10 +201,19 @@ function register(ipcMain: Electron.IpcMain) {
       if (draft) getDB().saveDraft(id, num, draft)
       if (plan) getDB().saveChapterPlan(id, num, plan)
     } catch (e: any) { log.error('get-chapter:sync', e) }
-    return { num, content, draft, plan }
+    if (!content) {
+      try {
+        const dbCh = getDB().getChapter(id, num)
+        const dbDraft = getDB().getDraft(id, num)
+        const dbPlan = getDB().getChapterPlan(id, num)
+        return dbCh ? { num, content: dbCh.content || '', draft: dbDraft?.content || '', plan: dbPlan, title: dbCh.title || '' } : null
+      } catch (e: any) { log.error('get-book-chapter:sqlite', e); return null }
+    }
+    return { num, content, draft, plan, title: getFirstMarkdownTitle(content) || '' }
   })
 
   ipcMain.handle('save-book-chapter', async (_e: Electron.IpcMainInvokeEvent, id: string, num: number, content: string, title?: string) => {
+    if (!Number.isInteger(num) || num < 1 || typeof content !== 'string') return false
     const dir = getBookDirById(id)
     if (!dir) return false
     try { getDB().saveChapter(id, num, content, title || '') } catch (e: any) { log.error('save-chapter', e) }
@@ -633,7 +645,7 @@ function register(ipcMain: Electron.IpcMain) {
         // 更新 markdown 文件首行
         lines[0] = `# ${cleanTitle}`
         const cleanedContent = lines.join('\n')
-        writeFileSync(filePath, cleanedContent, 'utf8')
+        atomicWriteFileSync(filePath, cleanedContent)
         // 更新 SQLite
         try { db.saveChapter(bookId, num, cleanedContent, cleanTitle) } catch (e: any) { log.error('batch-clean:save', e) }
         cleaned++
@@ -975,7 +987,7 @@ ${reviewContent}
         const needsTrimming = parsed.needs_trimming || false
         let applied: string[] = []
 
-        // 应用修复：标题
+        // 应用修复：标题和正文统一合并后只写入一次，避免正文修复覆盖标题修复。
         // 目标标题优先级：AI 建议标题 > 大纲预定标题（首行非有效标题行时兜底回填）> 现有标题清洗归一。
         // 之前仅在 AI 主动返回 suggested_title 且 ≠ 当前标题时才改，导致首行是正文（无 # 标题行、
         // oldTitle 退化为「第N章」）的章节标题永远不被修复。现用大纲预定标题主动回填。
@@ -988,29 +1000,22 @@ ${reviewContent}
         if (!targetTitle && cleanOld !== oldTitle && titleMatch) {
           targetTitle = cleanOld
         }
+        const correctedContent = parsed.corrected_content || ''
+        let finalContent = fullContent
+        if (correctedContent && correctedContent.trim() !== fullContent.trim()) finalContent = correctedContent
         if (targetTitle && targetTitle !== cleanOld) {
-          if (apply) {
-            if (titleMatch) lines[0] = `# ${targetTitle}`
-            else lines.unshift(`# ${targetTitle}`)
-            const newContent = lines.join('\n')
-            writeFileSync(filePath, newContent, 'utf8')
-            try { db.saveChapter(bookId, num, newContent, targetTitle) } catch (e: any) { log.error('batch-audit:save-title', e) }
-          }
+          const finalLines = finalContent.split('\n')
+          if (/^#\s+/.test(finalLines[0] || '')) finalLines[0] = `# ${targetTitle}`
+          else finalLines.unshift(`# ${targetTitle}`)
+          finalContent = finalLines.join('\n')
           applied.push(`标题: "${oldTitle}" → "${targetTitle}"`)
         }
-
-        // 应用修复：修正正文
-        const correctedContent = parsed.corrected_content || ''
-        if (correctedContent && correctedContent.trim() !== fullContent.trim()) {
+        if (finalContent !== fullContent) {
           if (apply) {
-            writeFileSync(filePath, correctedContent, 'utf8')
-            const correctedLines = correctedContent.split('\n')
-            const correctedTitleLine = correctedLines[0] || ''
-            const correctedTitleMatch = correctedTitleLine.match(/^#\s+(.+)/)
-            const correctedTitle = correctedTitleMatch ? correctedTitleMatch[1].trim() : suggestedTitle || oldTitle
-            try { db.saveChapter(bookId, num, correctedContent, correctedTitle) } catch (e: any) { log.error('batch-audit:save-content', e) }
+            atomicWriteFileSync(filePath, finalContent)
+            try { db.saveChapter(bookId, num, finalContent, targetTitle || oldTitle) } catch (e: any) { log.error('batch-audit:save-content', e) }
           }
-          applied.push('正文修正')
+          if (correctedContent && correctedContent.trim() !== fullContent.trim()) applied.push('正文修正')
         }
 
         results.push({
@@ -1178,7 +1183,7 @@ ${reviewContent}
         const correctedTitle = getFirstMarkdownTitle(normalizedContent) || preferredTitle
         const chapterChanges: any[] = []
         if (normalizedContent.trim() !== originalContent.trim()) {
-          writeFileSync(filePath, normalizedContent, 'utf8')
+          atomicWriteFileSync(filePath, normalizedContent)
           try { db.saveChapter(bookId, num, normalizedContent, correctedTitle) } catch (e: any) { log.error('batch-apply:save-content', e) }
           contentFixed++
           chapterChanges.push({ chapter: num, type: 'content', oldTitle, newTitle: correctedTitle })
@@ -1199,7 +1204,7 @@ ${reviewContent}
       if (suggestedTitle && suggestedTitle !== oldTitle) {
         lines[0] = `# ${suggestedTitle}`
         const newContent = lines.join('\n')
-        writeFileSync(filePath, newContent, 'utf8')
+          atomicWriteFileSync(filePath, newContent)
         try { db.saveChapter(bookId, num, newContent, suggestedTitle) } catch (e: any) { log.error('batch-apply:save-title', e) }
         titleUpdated++
         applied.push({ chapter: num, type: 'title', oldTitle, newTitle: suggestedTitle })

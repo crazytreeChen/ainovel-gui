@@ -54,7 +54,9 @@ export function mixinBooks(proto: any) {
     const update = this.database.transaction(() => {
       const book = this.database.prepare('SELECT * FROM books WHERE id = ?').get(id) as any
       if (!book) return false
-      const merged = { ...book, ...fields, updated_at: new Date().toISOString() }
+      const allowed = ['name', 'premise', 'style', 'planning_tier', 'phase', 'flow', 'layered', 'total_word_count', 'workspace_dir', 'tags', 'last_opened_at']
+      const safeFields = Object.fromEntries(Object.entries(fields).filter(([key]) => allowed.includes(key)))
+      const merged = { ...book, ...safeFields, updated_at: new Date().toISOString() }
       this.database.prepare(`INSERT OR REPLACE INTO books 
         (id, name, premise, style, planning_tier, phase, flow, layered, total_word_count, workspace_dir, tags, created_at, updated_at, last_opened_at) 
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)

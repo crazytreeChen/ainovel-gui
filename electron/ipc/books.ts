@@ -5,9 +5,9 @@ export {}
  */
 const { state, getDB, GUI_DATA_DIR, home } = require('../context')
 const { createLogger } = require('../logger')
-const { validatePath } = require('../path-validator')
-const { join } = require('path')
-const { existsSync, mkdirSync, readFileSync, readdirSync, copyFileSync } = require('fs')
+const { validatePath, validateBookId } = require('../path-validator')
+const { join, resolve, sep } = require('path')
+const { existsSync, mkdirSync, readFileSync, readdirSync, copyFileSync, rmSync } = require('fs')
 
 const log = createLogger('ipc:books')
 
@@ -29,7 +29,15 @@ function register(ipcMain: Electron.IpcMain) {
   })
 
   ipcMain.handle('delete-book', (_e: Electron.IpcMainInvokeEvent, id: string) => {
+    validateBookId(id)
+    const book = getDB().getBook(id)
     getDB().deleteBook(id)
+    const ownedDir = resolve(GUI_DATA_DIR, 'books', id)
+    const workspaceDir = book?.workspace_dir ? resolve(book.workspace_dir) : ownedDir
+    const guiPrefix = resolve(GUI_DATA_DIR, 'books') + sep
+    if (workspaceDir === ownedDir && workspaceDir.startsWith(guiPrefix) && existsSync(workspaceDir)) {
+      rmSync(workspaceDir, { recursive: true, force: true })
+    }
     return true
   })
 
@@ -43,6 +51,7 @@ function register(ipcMain: Electron.IpcMain) {
   })
 
   ipcMain.handle('get-book-dir', async (_e: Electron.IpcMainInvokeEvent, id: string) => {
+    validateBookId(id)
     try {
       const book = getDB().getBook(id)
       if (book?.workspace_dir) return validatePath(book.workspace_dir)

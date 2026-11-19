@@ -9,8 +9,11 @@ const { createLogger } = require('../logger')
 const { join, dirname, resolve, extname, sep } = require('path')
 const { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, copyFileSync, cpSync, rmSync, unlinkSync, statSync } = require('fs')
 const { execFileSync, spawn } = require('child_process')
+const { atomicWriteFileSync, atomicWriteJsonSync } = require('../file-store')
 import { ExecFileSyncOptions } from 'child_process'
 const os = require('os')
+const net = require('net')
+const { version: APP_VERSION } = require('../../package.json')
 
 const log = createLogger('ipc:system')
 
@@ -67,6 +70,25 @@ function validateInstallPath(filePath: string) {
   if (!ALLOWED_INSTALL_EXTS.includes(ext)) return false
   if (!existsSync(resolved)) return false
   return true
+}
+
+function isPrivateAddress(hostname: string) {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  if (host === 'localhost' || host.endsWith('.localhost') || host === 'metadata.google.internal') return true
+  const kind = net.isIP(host)
+  if (kind === 6) return host === '::1' || host.startsWith('fc') || host.startsWith('fd') || host.startsWith('fe8') || host.startsWith('fe9') || host.startsWith('fea') || host.startsWith('feb')
+  if (kind !== 4) return false
+  const parts = host.split('.').map(Number)
+  return parts[0] === 10 || parts[0] === 127 || (parts[0] === 169 && parts[1] === 254) ||
+    (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) || (parts[0] === 192 && parts[1] === 168)
+}
+
+function validateRemoteUrl(value: string) {
+  try {
+    const parsed = new URL(value)
+    if (parsed.protocol !== 'https:' || isPrivateAddress(parsed.hostname)) return null
+    return parsed
+  } catch { return null }
 }
 
 function register(ipcMain: Electron.IpcMain) {
@@ -220,9 +242,9 @@ function register(ipcMain: Electron.IpcMain) {
         const chOutDir = join(outDir, 'chapters')
         if (!existsSync(chOutDir)) mkdirSync(chOutDir, { recursive: true })
         for (const ch of exportChapters) {
-          writeFileSync(join(chOutDir, `${String(ch.num).padStart(2, '0')}.md`), ch.content || '', 'utf8')
+          atomicWriteFileSync(join(chOutDir, `${String(ch.num).padStart(2, '0')}.md`), ch.content || '')
         }
-        writeFileSync(join(outDir, 'book.json'), JSON.stringify({ id: bookId, name: bookName, premise: book.premise || '', style: book.style || 'default' }, null, 2), 'utf8')
+        atomicWriteJsonSync(join(outDir, 'book.json'), { id: bookId, name: bookName, premise: book.premise || '', style: book.style || 'default' })
         return `导出成功: ${outDir}`
       }
 
@@ -257,7 +279,7 @@ function register(ipcMain: Electron.IpcMain) {
           const totalWC = exportChapters.reduce((s: number, c: any) => s + (c.word_count || c.content?.length || 0), 0)
           lines.push('', '---', `章节数: ${exportChapters.length}  总字数: ${totalWC}  导出时间: ${new Date().toLocaleString('zh-CN')}`)
         }
-        writeFileSync(outPath, lines.join('\n'), 'utf8')
+        atomicWriteFileSync(outPath, lines.join('\n'))
         return `导出成功: ${outPath}`
       }
 
@@ -435,9 +457,11 @@ ${navItems}
   // ── 模型管理 ──
   ipcMain.handle('fetch-models', async (_e: Electron.IpcMainInvokeEvent, baseUrl: string, apiKey: string, protocol: string) => {
     try {
-      const url = protocol === 'openai' ? baseUrl.replace(/\/+$/, '') + '/models' : baseUrl.replace(/\/+$/, '') + '/v1/models'
+      const remote = validateRemoteUrl(baseUrl)
+      if (!remote) return { error: 'Provider URL 必须是 HTTPS 公网地址' }
+      const url = remote.toString().replace(/\/+$/, '') + (protocol === 'openai' ? '/models' : '/v1/models')
       const headers = { 'Authorization': 'Bearer ' + apiKey, 'Content-Type': 'application/json' }
-      const resp = await fetch(url, { headers, signal: AbortSignal.timeout(10000) })
+      const resp = await fetch(url, { headers, redirect: 'error', signal: AbortSignal.timeout(10000) })
       if (!resp.ok) return { error: 'HTTP ' + resp.status + ': ' + resp.statusText }
       const data = await resp.json()
       const models = (data.data || data.models || []).map((m: any) => m.id || m.name).filter(Boolean)
@@ -462,7 +486,7 @@ ${navItems}
     try { getDB().setConfig('provider_config', config) } catch (e: any) { log.error('save-provider-config:db', e) }
     const dir = dirname(CONFIG_PATH)
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
-    writeFileSync(CONFIG_PATH, JSON.stringify(config, null, 2))
+    atomicWriteJsonSync(CONFIG_PATH, config)
     return true
   })
 
@@ -523,7 +547,9 @@ ${navItems}
       if (item?.b64_json) return { image: `data:image/png;base64,${item.b64_json}` }
       // 兼容返回 URL 的 provider：下载后转 base64
       if (item?.url) {
-        const imgResp = await fetch(item.url, { signal: AbortSignal.timeout(30000) })
+        const imageUrl = validateRemoteUrl(item.url)
+        if (!imageUrl) return { error: 'Provider 返回了不安全的图片地址' }
+        const imgResp = await fetch(imageUrl, { redirect: 'error', signal: AbortSignal.timeout(30000) })
         if (!imgResp.ok) return { error: `下载图片失败: HTTP ${imgResp.status}` }
         const arr = await imgResp.arrayBuffer()
         const contentType = imgResp.headers.get('content-type') || 'image/png'
@@ -554,6 +580,8 @@ ${navItems}
   })
 
   ipcMain.handle('save-book-cover', async (_e: Electron.IpcMainInvokeEvent, id: string, imagePath: string) => {
+    const { validateBookId } = require('../path-validator')
+    try { validateBookId(id) } catch { return false }
     const { join: pJoin } = require('path')
     const dir = pJoin(GUI_DATA_DIR, 'books', id)
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
@@ -564,7 +592,7 @@ ${navItems}
       const ext = '.' + match[1].replace('jpeg', 'jpg')
       const dest = pJoin(dir, 'cover' + ext)
       for (const e of coverExts) { const old = pJoin(dir, 'cover' + e); if (old !== dest && existsSync(old)) try { unlinkSync(old) } catch (e: any) { log.error('save-cover:unlink', e) } }
-      try { writeFileSync(dest, Buffer.from(match[2], 'base64')); return true } catch (e: any) { log.error('save-cover:write', e); return e.message }
+      try { atomicWriteFileSync(dest, Buffer.from(match[2], 'base64')); return true } catch (e: any) { log.error('save-cover:write', e); return e.message }
     }
     // 原有逻辑：本地文件路径
     const safeImagePath = validatePath(imagePath)
@@ -572,10 +600,12 @@ ${navItems}
     const ext = coverExts.find(e => safeImagePath.toLowerCase().endsWith(e)) || '.png'
     const dest = pJoin(dir, 'cover' + ext)
     for (const e of coverExts) { const old = pJoin(dir, 'cover' + e); if (old !== dest && existsSync(old)) try { unlinkSync(old) } catch (e: any) { log.error('save-cover:unlink', e) } }
-    try { copyFileSync(safeImagePath, dest); return true } catch (e: any) { log.error('save-cover:copy', e); return e.message }
+      try { copyFileSync(safeImagePath, dest); return true } catch (e: any) { log.error('save-cover:copy', e); return e.message }
   })
 
   ipcMain.handle('get-book-cover', async (_e: Electron.IpcMainInvokeEvent, id: string) => {
+    const { validateBookId } = require('../path-validator')
+    try { validateBookId(id) } catch { return null }
     const { join: pJoin } = require('path')
     const dir = validatePath(pJoin(GUI_DATA_DIR, 'books', id))
     if (!existsSync(dir)) return null
@@ -638,7 +668,7 @@ ${navItems}
       const body = response.body as any
       for await (const chunk of body) { chunks.push(Buffer.from(chunk)); downloaded += chunk.length; if (state.mainWindow && !state.mainWindow.isDestroyed()) state.mainWindow.webContents.send('download-progress', { percent: totalSize > 0 ? Math.round((downloaded / totalSize) * 100) : 0, bytesPerSecond: 0, downloaded, total: totalSize }) }
       const fileBuffer = Buffer.concat(chunks)
-      writeFileSync(destPath, fileBuffer)
+      atomicWriteFileSync(destPath, fileBuffer)
       if (expectedSha256) {
         const actualHash = crypto.createHash('sha256').update(fileBuffer).digest('hex')
         if (actualHash !== expectedSha256.toLowerCase()) { unlinkSync(destPath); return { success: false, error: 'SHA256 校验失败' } }
@@ -690,37 +720,35 @@ ${navItems}
       if (result.canceled || result.filePaths.length === 0) return { success: false, error: '取消' }
       const zipPath = result.filePaths[0]
       // 解压前先备份当前数据库（以防恢复失败）
-      const crypto = require('crypto')
       const backupName = `pre-restore-${Date.now()}.db`
       const fs = require('fs')
       const { join: pJoin } = require('path')
-      if (fs.existsSync(pJoin(GUI_DATA_DIR, 'ainovel.db'))) {
-        fs.copyFileSync(pJoin(GUI_DATA_DIR, 'ainovel.db'), pJoin(GUI_DATA_DIR, backupName))
+      for (const suffix of ['', '-wal', '-shm']) {
+        const current = pJoin(GUI_DATA_DIR, `ainovel.db${suffix}`)
+        if (fs.existsSync(current)) fs.copyFileSync(current, pJoin(GUI_DATA_DIR, `${backupName}${suffix}`))
       }
-      // 解压 zip 覆盖 GUI_DATA_DIR
-      const { execFileSync } = require('child_process')
-      execFileSync('unzip', ['-o', zipPath, '-d', require('path').dirname(GUI_DATA_DIR)], { shell: false, stdio: 'ignore' })
-      // 重启数据库连接
-      const dbPath = pJoin(GUI_DATA_DIR, 'ainovel-gui', 'ainovel.db')
-      if (fs.existsSync(dbPath)) {
-        // 如果 zip 内包含 ainovel-gui/ 目录，将其内容移到 GUI_DATA_DIR
-        const srcDir = pJoin(GUI_DATA_DIR, 'ainovel-gui')
-        if (fs.existsSync(srcDir) && fs.statSync(srcDir).isDirectory()) {
-          const entries = fs.readdirSync(srcDir)
-          for (const entry of entries) {
-            const src = pJoin(srcDir, entry)
-            const dst = pJoin(GUI_DATA_DIR, entry)
-            if (fs.existsSync(dst)) {
-              // 合并目录
-              if (fs.statSync(dst).isDirectory()) continue // 跳过已存在的目录
-              fs.unlinkSync(dst)
+      const extract = require('extract-zip')
+      const tempDir = fs.mkdtempSync(pJoin(require('path').dirname(GUI_DATA_DIR), 'ainovel-restore-'))
+      try {
+        await extract(zipPath, {
+          dir: tempDir,
+          onEntry: (entry: any) => {
+            const name = String(entry.fileName || '').replace(/\\/g, '/')
+            if (!name.startsWith('ainovel-gui/') || name.includes('..') || name.startsWith('/') || name.includes('\0')) {
+              throw new Error('备份包包含非法路径')
             }
-            fs.renameSync(src, dst)
-          }
-          fs.rmdirSync(srcDir)
-        }
+            if (entry.externalFileAttributes && ((entry.externalFileAttributes >>> 16) & 0o170000) === 0o120000) {
+              throw new Error('备份包不允许包含符号链接')
+            }
+          },
+        })
+        const srcDir = pJoin(tempDir, 'ainovel-gui')
+        if (!fs.existsSync(srcDir) || !fs.statSync(srcDir).isDirectory()) throw new Error('备份包格式无效')
+        if (state.db) { state.db.close(); state.db = null }
+        for (const entry of fs.readdirSync(srcDir)) fs.cpSync(pJoin(srcDir, entry), pJoin(GUI_DATA_DIR, entry), { recursive: true, force: true })
+      } finally {
+        fs.rmSync(tempDir, { recursive: true, force: true })
       }
-      // 重启 DB
       state.db = null
       getDB()
       return { success: true }
@@ -728,7 +756,6 @@ ${navItems}
   })
 }
 
-const APP_VERSION = '0.6.1'
 function semverGt(a: string, b: string) {
   const pa = a.replace(/^v/, '').split('.').map(Number)
   const pb = b.replace(/^v/, '').split('.').map(Number)

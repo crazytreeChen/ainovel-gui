@@ -66,10 +66,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // 快照和状态
   getSnapshot: (bookId?: string) => ipcRenderer.invoke('get-snapshot', bookId),
-  getEvents: () => ipcRenderer.invoke('get-events'),
-  clearEvents: () => ipcRenderer.invoke('clear-events'),
-  readChapter: (chapterNum: number) => ipcRenderer.invoke('read-chapter', chapterNum),
-  listChapters: () => ipcRenderer.invoke('list-chapters'),
+  getEvents: (bookId?: string) => ipcRenderer.invoke('get-events', bookId),
+  clearEvents: (bookId?: string) => ipcRenderer.invoke('clear-events', bookId),
+  readChapter: (chapterNum: number, bookId?: string) => ipcRenderer.invoke('read-chapter', chapterNum, bookId),
+  listChapters: (bookId?: string) => ipcRenderer.invoke('list-chapters', bookId),
 
   // 创作控制
   startWriting: (prompt: string, bookId?: string) => ipcRenderer.invoke('start-writing', prompt, bookId),
@@ -155,8 +155,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.removeListener('process-exited', handler)
   },
   onSnapshotUpdate: (callback: (data: any) => void) => {
-    ipcRenderer.on('snapshot-update', (_event, data) => callback(data))
-    return () => ipcRenderer.removeListener('snapshot-update', callback)
+    const handler = (_event: any, data: any) => callback(data)
+    ipcRenderer.on('snapshot-update', handler)
+    return () => ipcRenderer.removeListener('snapshot-update', handler)
   },
   onStreamOutput: (callback: (data: string) => void) => {
     const handler = (_event: any, data: string) => callback(data)
