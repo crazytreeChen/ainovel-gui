@@ -1,10 +1,11 @@
 #!/usr/bin/env node
-/** 编译�?GUI 分发的内部创作引擎�?*/
-const { execSync } = require('child_process')
-const { existsSync, mkdirSync } = require('fs')
+/** 编译�?GUI 分发的内部创作引擎�?*/
+const { execFileSync } = require('child_process')
+const { chmodSync, existsSync, mkdirSync } = require('fs')
 const { join } = require('path')
 const os = require('os')
 
+const BUILD_TIMEOUT_MS = 10 * 60 * 1000
 const root = join(__dirname, '..')
 const engineDir = join(root, 'engine')
 const outputDir = join(root, 'build', 'ainovel-engine', 'bin')
@@ -16,13 +17,13 @@ if (process.argv.includes('--check')) {
   else console.log('Internal engine is not built; run npm run build:engine before development')
   process.exit(0)
 }
-execSync('go version', { stdio: 'inherit' })
+execFileSync('go', ['version'], { stdio: 'inherit' })
 mkdirSync(outputDir, { recursive: true })
-execSync(`go build -ldflags="-s -w" -o "${outputBin}" ./cmd/ainovel-engine/`, {
+execFileSync('go', ['build', '-ldflags=-s -w', '-o', outputBin, './cmd/ainovel-engine/'], {
   cwd: engineDir,
   stdio: 'inherit',
-  timeout: 120000,
+  timeout: BUILD_TIMEOUT_MS,
 })
-if (process.platform !== 'win32') execSync(`chmod +x "${outputBin}"`)
+if (process.platform !== 'win32') chmodSync(outputBin, 0o755)
 console.log(`Built internal engine: ${outputBin}`)
 

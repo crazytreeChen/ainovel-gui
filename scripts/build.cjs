@@ -21,15 +21,12 @@
  *   GH_TOKEN=xxx      用于上传 release 的 GitHub token
  */
 
-const { execSync } = require('child_process')
-const { existsSync, copyFileSync, mkdirSync, readdirSync } = require('fs')
+const { execFileSync, execSync } = require('child_process')
+const { existsSync, readdirSync, statSync } = require('fs')
 const { join } = require('path')
 const os = require('os')
 
 const ROOT = join(__dirname, '..')
-const BUILD_DIR = join(ROOT, 'build')
-const ENGINE_BIN_DIR = join(BUILD_DIR, 'ainovel-engine', 'bin')
-
 // 颜色
 const RED = '\x1b[31m'
 const GREEN = '\x1b[32m'
@@ -56,37 +53,10 @@ function run(cmd, opts = {}) {
 
 function buildEngine() {
   log('engine', 'Building internal engine...')
-  try {
-    execSync('node scripts/build-engine.cjs', { cwd: ROOT, stdio: 'inherit' })
-  } catch {
-    warn('Internal engine build failed')
-  }
-}
-
-function prepareAinovelBinary() {
-  const binEnv = process.env.AINOVEL_BIN
-  if (!binEnv) {
-    log('bin', 'No external engine path is used; the engine is built from source')
-    return
-  }
-
-  if (!existsSync(binEnv)) {
-    warn(`AINOVEL_BIN path not found: ${binEnv}`)
-    return
-  }
-
-  mkdirSync(ENGINE_BIN_DIR, { recursive: true })
-
-  const filename = os.platform() === 'win32' ? 'ainovel-engine.exe' : 'ainovel-engine'
-  const dest = join(ENGINE_BIN_DIR, filename)
-  copyFileSync(binEnv, dest)
-
-  // macOS/Linux 设置可执行权限
-  if (os.platform() !== 'win32') {
-    execSync(`chmod +x "${dest}"`)
-  }
-
-  log('bin', `Bundled internal engine: ${dest}`)
+  execFileSync(process.execPath, [join(ROOT, 'scripts', 'build-engine.cjs')], {
+    cwd: ROOT,
+    stdio: 'inherit',
+  })
 }
 
 function generateIcons() {
@@ -138,7 +108,7 @@ function distribute(target) {
 }
 
 function main() {
-  const target = process.argv[2] || os.platform() === 'win32' ? 'win' : 'mac'
+  const target = process.argv[2] || (os.platform() === 'win32' ? 'win' : 'mac')
 
   console.log(`${GREEN}═══════════════════════════════════════${RESET}`)
   console.log(`${GREEN}   AINovel GUI Build Script${RESET}`)
@@ -157,8 +127,8 @@ function main() {
   if (existsSync(releaseDir)) {
     console.log(`\n${GREEN}✅ Build complete! Artifacts:${RESET}`)
     for (const file of readdirSync(releaseDir)) {
-      const size = execSync(`ls -lh "${join(releaseDir, file)}"`, { encoding: 'utf8' }).split(' ').filter(Boolean).slice(4, 5).join(' ')
-      console.log(`  📦 ${file} (${size || '?'})`)
+      const sizeMb = (statSync(join(releaseDir, file)).size / (1024 * 1024)).toFixed(1)
+      console.log(`  ${file} (${sizeMb} MB)`)
     }
   }
 }

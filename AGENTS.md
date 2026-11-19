@@ -55,7 +55,7 @@ npm run dist:mac
 npm run dist:win
 ```
 
-依赖项：Node.js ≥ 22.12、npm ≥ 10；开发构建内置引擎需要 Go ≥ 1.21，最终用户无需安装外部 CLI。
+依赖项：Node.js ≥ 22.12、npm ≥ 10；开发构建内置引擎需要 Go ≥ 1.25.5，最终用户无需安装外部 CLI。
 
 ### Architecture
 
@@ -73,7 +73,7 @@ npm run dist:win
 │  │  SQLite / 子进程管理 / IPC 桥接                │   │
 │  └─────┬───────────────┬───────────────────────┘   │
 │        ↓               ↕ spawn                     │
-│   SQLite (主存储)     ainovel-cli --headless        │
+│   SQLite (主存储)     ainovel-engine --headless     │
 │   ~/.ainovel-gui/     (仅 AI 推理引擎)              │
 │      ainovel.db                                   │
 │        ↓                                           │
@@ -353,9 +353,9 @@ npm run dist:win
 
 ### 跨平台构建注意事项
 
-- `build-cli.cjs` 中 `execSync` 用 `cwd` 选项替代 `cd 'path' &&`，路径用 `JSON.stringify()` 包裹
+- `build-engine.cjs` 使用 `execFileSync` 参数数组与 `cwd` 选项，避免 shell 路径转义问题
 - `chmod` 只在 `process.platform !== 'win32'` 时执行
-- Release workflow 中 `npm ci --ignore-scripts` 跳过 `postinstall`，再显式 `npm run build:cli`
+- Release workflow 中 `npm ci --ignore-scripts` 跳过 `postinstall`，再显式 `npm run build:engine`
 
 ### 版本号管理
 
