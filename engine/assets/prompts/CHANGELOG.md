@@ -1,6 +1,6 @@
 # Prompt 变更记录
 
-本文件记录 ainovel-cli prompt 文件的变更历史。
+本文件记录 ainovel-engine prompt 文件的变更历史。
 
 ---
 

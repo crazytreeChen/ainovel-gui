@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"sync"
 
-	"github.com/voocel/ainovel-cli/internal/utils"
+	"github.com/crazytreeChen/ainovel-engine/internal/utils"
 )
 
 // IO 封装文件系统读写操作，提供加锁和原子写入。

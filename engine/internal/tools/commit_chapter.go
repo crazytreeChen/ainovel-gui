@@ -9,10 +9,10 @@ import (
 	"time"
 
 	"github.com/voocel/agentcore/schema"
-	"github.com/voocel/ainovel-cli/internal/domain"
-	"github.com/voocel/ainovel-cli/internal/errs"
-	"github.com/voocel/ainovel-cli/internal/rules"
-	"github.com/voocel/ainovel-cli/internal/store"
+	"github.com/crazytreeChen/ainovel-engine/internal/domain"
+	"github.com/crazytreeChen/ainovel-engine/internal/errs"
+	"github.com/crazytreeChen/ainovel-engine/internal/rules"
+	"github.com/crazytreeChen/ainovel-engine/internal/store"
 )
 
 // isChapterInPendingRewrites 检查章节是否在待重写队列中。

@@ -1,0 +1,71 @@
+export {}
+
+const net = require('net')
+
+function isPrivateAddress(hostname: string) {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  if (host === 'localhost' || host.endsWith('.localhost') || host === 'metadata.google.internal') return true
+  const kind = net.isIP(host)
+  if (kind === 6) return host === '::1' || /^(fc|fd|fe8|fe9|fea|feb)/.test(host)
+  if (kind !== 4) return false
+  const parts = host.split('.').map(Number)
+  return parts[0] === 10 || parts[0] === 127 || (parts[0] === 169 && parts[1] === 254) ||
+    (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) || (parts[0] === 192 && parts[1] === 168)
+}
+
+function validateRemoteUrl(value: string) {
+  try {
+    const parsed = new URL(value)
+    if (parsed.protocol !== 'https:' || isPrivateAddress(parsed.hostname)) return null
+    return parsed
+  } catch { return null }
+}
+
+async function fetchModels(baseUrl: string, apiKey: string, protocol: string) {
+  const remote = validateRemoteUrl(baseUrl)
+  if (!remote) return { error: 'Provider URL 必须是 HTTPS 公网地址' }
+  const suffix = protocol === 'openai' ? '/models' : '/v1/models'
+  const url = remote.toString().replace(/\/+$/, '') + suffix
+  try {
+    const response = await fetch(url, {
+      headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+      redirect: 'error',
+      signal: AbortSignal.timeout(10000),
+    })
+    if (!response.ok) return { error: `HTTP ${response.status}: ${response.statusText}` }
+    const data = await response.json()
+    const models = (data.data || data.models || []).map((item: any) => item.id || item.name).filter(Boolean)
+    return { models }
+  } catch (error: any) {
+    return { error: error?.message || '请求失败' }
+  }
+}
+
+async function generateImage(provider: any, model: string, prompt: string, options: any, format: string) {
+  const url = (provider.base_url || '').replace(/\/+$/, '') + '/images/generations'
+  const body: Record<string, any> = {
+    model, prompt, size: options?.size || '1024x1024',
+    ...(format === 'openai' ? { n: 1, response_format: 'b64_json' } : { return_base64: true, extra_body: { response_format: 'b64_json' } }),
+  }
+  if (options?.style) body.style = options.style
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${provider.api_key}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(120000),
+  })
+  const data = await response.json()
+  if (!response.ok) return { error: data?.error?.message || `HTTP ${response.status}: ${response.statusText}` }
+  const item = data?.data?.[0]
+  if (item?.b64_json) return { image: `data:image/png;base64,${item.b64_json}` }
+  if (!item?.url) return { error: 'API 未返回图片数据' }
+  const imageUrl = validateRemoteUrl(item.url)
+  if (!imageUrl) return { error: 'Provider 返回了不安全的图片地址' }
+  const imageResponse = await fetch(imageUrl, { redirect: 'error', signal: AbortSignal.timeout(30000) })
+  if (!imageResponse.ok) return { error: `下载图片失败: HTTP ${imageResponse.status}` }
+  const contentType = imageResponse.headers.get('content-type') || 'image/png'
+  const base64 = Buffer.from(await imageResponse.arrayBuffer()).toString('base64')
+  return { image: `data:${contentType};base64,${base64}` }
+}
+
+module.exports = { validateRemoteUrl, fetchModels, generateImage }

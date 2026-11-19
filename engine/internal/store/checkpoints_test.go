@@ -6,7 +6,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/voocel/ainovel-cli/internal/domain"
+	"github.com/crazytreeChen/ainovel-engine/internal/domain"
 )
 
 func newTestCheckpointStore(t *testing.T) (*CheckpointStore, string) {

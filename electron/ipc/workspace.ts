@@ -3,40 +3,34 @@ export {}
 /**
  * 创作工作台数据 IPC（大纲/章节/角色/时间线/评审等）
  */
-const { state, getDB, getAinovelBinary, GUI_DATA_DIR } = require('../context')
+const { state, getDB, getEngineBinary, GUI_DATA_DIR } = require('../context')
 const { createLogger } = require('../logger')
 const { validateBookId, validatePath } = require('../path-validator')
 const { join } = require('path')
 const { existsSync, mkdirSync, readFileSync, readdirSync } = require('fs')
 const { atomicWriteFileSync, atomicWriteJsonSync } = require('../file-store')
+const { resolveBookDir, readJson, readText, writeJson, writeText } = require('../book-store')
 const { normalizeChapterMarkdown, getFirstMarkdownTitle, cleanChapterTitle } = require('../utils')
 
 const log = createLogger('ipc:workspace')
 
-/** 异步 JSON 写入（不阻塞响应，用于 CLI 兼容） */
+/** 异步 JSON 写入（不阻塞响应，用于导出格式兼容） */
 function writeJSON(dir: string, rel: string, data: any) {
-  try {
-    const content = rel.endsWith('.md') ? data : JSON.stringify(data, null, 2)
-    if (rel.endsWith('.md')) atomicWriteFileSync(join(dir, rel), content)
-    else atomicWriteJsonSync(join(dir, rel), data)
-  } catch (e: any) { log.error(`writeJSON:${rel}`, e) }
+  try { rel.endsWith('.md') ? writeText(dir, rel, data) : writeJson(dir, rel, data) }
+  catch (e: any) { log.error(`writeJSON:${rel}`, e) }
 }
 
 function getBookDirById(id: string) {
-  try { validateBookId(id) } catch { return null }
   try {
     const book = getDB().getBook(id)
-    if (book?.workspace_dir) {
-      try { return validatePath(book.workspace_dir) } catch (e: any) { log.warn('getBookDirById:invalid-workspace', e?.message || e) }
-    }
+    if (!book) return null
+    return resolveBookDir(id, book?.workspace_dir, GUI_DATA_DIR)
   } catch (e: any) { log.error('getBookDirById', e) }
-  return join(GUI_DATA_DIR, 'books', id)
+  return null
 }
 
 function readStoreJSONAt(dir: string, rel: string) {
-  const f = join(dir, rel)
-  if (!existsSync(f)) return null
-  try { return JSON.parse(readFileSync(f, 'utf8')) } catch { return null }
+  return readJson(dir, rel)
 }
 
 function readFirstStoreJSONAt(dir: string, rels: string[]) {
@@ -48,9 +42,7 @@ function readFirstStoreJSONAt(dir: string, rels: string[]) {
 }
 
 function readStoreTextAt(dir: string, rel: string) {
-  const f = join(dir, rel)
-  if (!existsSync(f)) return null
-  try { return readFileSync(f, 'utf8') } catch { return null }
+  return readText(dir, rel)
 }
 
 function mapAuditRow(row: any) {
@@ -153,7 +145,7 @@ function register(ipcMain: Electron.IpcMain) {
       }
       if (data.compass) db.saveCompass(id, data.compass)
     } catch (e: any) { log.error('save-book-outline:sqlite', e) }
-    // JSON 写（CLI 兼容，不阻塞）
+    // JSON 写（导出格式兼容，不阻塞）
     if (data.outline) writeJSON(dir, 'outline.json', data.outline)
     if (data.layeredOutline) writeJSON(dir, 'layered_outline.json', data.layeredOutline)
     if (data.compass) writeJSON(dir, 'compass.json', data.compass)
@@ -217,7 +209,7 @@ function register(ipcMain: Electron.IpcMain) {
     const dir = getBookDirById(id)
     if (!dir) return false
     try { getDB().saveChapter(id, num, content, title || '') } catch (e: any) { log.error('save-chapter', e) }
-    // JSON 写（CLI 兼容，写入 chapters/ 子目录）
+    // JSON 写（导出格式兼容，写入 chapters/ 子目录）
     const chDir = join(dir, 'chapters')
     if (!existsSync(chDir)) mkdirSync(chDir, { recursive: true })
     writeJSON(chDir, `${String(num).padStart(2, '0')}.md`, content)
@@ -241,7 +233,7 @@ function register(ipcMain: Electron.IpcMain) {
     const dir = getBookDirById(id)
     if (!dir) return false
     try { getDB().saveCharacters(id, chars) } catch (e: any) { log.error('save-characters', e) }
-    // JSON 写用于 CLI 兼容
+    // JSON 写用于导出格式兼容
     writeJSON(dir, 'characters.json', chars)
     return true
   })
@@ -278,7 +270,7 @@ function register(ipcMain: Electron.IpcMain) {
       if (data.relationships) db.saveRelationshipEntries(id, data.relationships)
       if (data.stateChanges) db.saveStateChanges(id, data.stateChanges)
     } catch (e: any) { log.error('save-timeline:sqlite', e) }
-    // JSON 写（CLI 兼容）
+    // JSON 写（导出格式兼容）
     if (data.timeline) writeJSON(dir, 'timeline.json', data.timeline)
     if (data.foreshadow) writeJSON(dir, 'foreshadow_ledger.json', data.foreshadow)
     if (data.relationships) writeJSON(dir, 'relationship_state.json', data.relationships)
@@ -323,7 +315,7 @@ function register(ipcMain: Electron.IpcMain) {
     if (!dir || !review) return false
     const db = getDB()
     try { db.saveReviews(id, [review]) } catch (e: any) { log.error('save-review:sqlite', e) }
-    // JSON 写（CLI 兼容）
+    // JSON 写（导出格式兼容）
     const reviewDir = join(dir, 'reviews')
     if (!existsSync(reviewDir)) mkdirSync(reviewDir, { recursive: true })
     const chNum = review.chapter || 0
@@ -678,7 +670,7 @@ function register(ipcMain: Electron.IpcMain) {
     const db = getDB()
     let chDir = join(dir, 'chapters')
     if (!existsSync(chDir)) {
-      // 兼容旧目录结构：CLI 输出在 output/novel/chapters/
+      // 兼容旧目录结构：历史引擎输出在 output/novel/chapters/
       chDir = join(dir, 'output', 'novel', 'chapters')
       if (!existsSync(chDir)) return { success: false, error: '未找到章节目录' }
     }

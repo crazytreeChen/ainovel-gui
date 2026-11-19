@@ -5,7 +5,7 @@
  * 
  * 构建流程:
  *   1. 生成图标
- *   2. 编译 ainovel-cli 二进制（含 UPX 压缩，如有）
+ *   2. 编译 GUI 内置创作引擎
  *   3. 清理 node_modules 无用文件（减少 asar 体积）
  *   4. 构建渲染进程 (Vite) + 主进程 (tsc)
  *   5. electron-builder 打包分发
@@ -18,7 +18,6 @@
  *   node scripts/build.cjs --no-clean # 跳过 node_modules 清理
  * 
  * 环境变量:
- *   AINOVEL_BIN=path  指定 ainovel-cli 路径（自动打包进安装包）
  *   GH_TOKEN=xxx      用于上传 release 的 GitHub token
  */
 
@@ -29,7 +28,7 @@ const os = require('os')
 
 const ROOT = join(__dirname, '..')
 const BUILD_DIR = join(ROOT, 'build')
-const AINOVEL_BIN_DIR = join(BUILD_DIR, 'ainovel-cli', 'bin')
+const ENGINE_BIN_DIR = join(BUILD_DIR, 'ainovel-engine', 'bin')
 
 // 颜色
 const RED = '\x1b[31m'
@@ -55,19 +54,19 @@ function run(cmd, opts = {}) {
   return execSync(cmd, { cwd: ROOT, stdio: 'inherit', ...opts })
 }
 
-function buildCliBinary() {
-  log('cli', 'Building ainovel-cli from engine...')
+function buildEngine() {
+  log('engine', 'Building internal engine...')
   try {
-    execSync('node scripts/build-cli.cjs', { cwd: ROOT, stdio: 'inherit' })
+    execSync('node scripts/build-engine.cjs', { cwd: ROOT, stdio: 'inherit' })
   } catch {
-    warn('ainovel-cli build failed, continuing without bundled CLI')
+    warn('Internal engine build failed')
   }
 }
 
 function prepareAinovelBinary() {
   const binEnv = process.env.AINOVEL_BIN
   if (!binEnv) {
-    log('bin', 'AINOVEL_BIN not set, skipping bundled ainovel-cli')
+    log('bin', 'No external engine path is used; the engine is built from source')
     return
   }
 
@@ -76,10 +75,10 @@ function prepareAinovelBinary() {
     return
   }
 
-  mkdirSync(AINOVEL_BIN_DIR, { recursive: true })
+  mkdirSync(ENGINE_BIN_DIR, { recursive: true })
 
-  const filename = os.platform() === 'win32' ? 'ainovel-cli.exe' : 'ainovel-cli'
-  const dest = join(AINOVEL_BIN_DIR, filename)
+  const filename = os.platform() === 'win32' ? 'ainovel-engine.exe' : 'ainovel-engine'
+  const dest = join(ENGINE_BIN_DIR, filename)
   copyFileSync(binEnv, dest)
 
   // macOS/Linux 设置可执行权限
@@ -87,7 +86,7 @@ function prepareAinovelBinary() {
     execSync(`chmod +x "${dest}"`)
   }
 
-  log('bin', `Bundled ainovel-cli: ${dest}`)
+  log('bin', `Bundled internal engine: ${dest}`)
 }
 
 function generateIcons() {
@@ -148,8 +147,7 @@ function main() {
   console.log(`${GREEN}═══════════════════════════════════════${RESET}`)
 
   generateIcons()
-  buildCliBinary()
-  prepareAinovelBinary()
+  buildEngine()
   cleanNodeModules()
   buildApp()
   distribute(target)

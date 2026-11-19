@@ -6,8 +6,8 @@ import (
 
 	"github.com/charmbracelet/bubbles/viewport"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/voocel/ainovel-cli/internal/entry/startup"
-	"github.com/voocel/ainovel-cli/internal/host"
+	"github.com/crazytreeChen/ainovel-engine/internal/entry/startup"
+	"github.com/crazytreeChen/ainovel-engine/internal/host"
 )
 
 type startupMode int

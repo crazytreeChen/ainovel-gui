@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/voocel/ainovel-cli/internal/domain"
+	"github.com/crazytreeChen/ainovel-engine/internal/domain"
 )
 
 func newTestStore(t *testing.T) *Store {

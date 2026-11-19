@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/voocel/ainovel-cli/internal/errs"
+	"github.com/crazytreeChen/ainovel-engine/internal/errs"
 )
 
 const validGlobal = `{

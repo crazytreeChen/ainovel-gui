@@ -22,8 +22,8 @@
 
 ### Repository purpose
 
-ainovel-gui 是 **独立桌面创作管理平台**，基于 [ainovel-cli](https://github.com/crazytreeChen/ainovel-cli) 的 AI 长篇小说创作引擎提供可视化 GUI。
-**不是 CLI 的包装外壳**——GUI 直接管理全部数据，`ainovel-cli` 仅作为 AI 推理引擎被调度。
+ainovel-gui 是 **独立桌面创作管理平台**，内置 AI 长篇小说创作引擎。
+GUI 直接管理全部数据与创作服务，不依赖外部命令行工具。
 
 技术栈：Electron（主进程）+ Vite + React 18 + TypeScript + Zustand（状态管理）+ React Router v7。
 本地持久化：[better-sqlite3](https://github.com/WiseLibs/better-sqlite3)（SQLite，主存储）+ JSON 文件（CLI 兼容导出）。
@@ -55,7 +55,7 @@ npm run dist:mac
 npm run dist:win
 ```
 
-依赖项：Node.js ≥ 18，运行 AI 创作需要安装 `ainovel-cli`。
+依赖项：Node.js ≥ 22.12、npm ≥ 10；开发构建内置引擎需要 Go ≥ 1.21，最终用户无需安装外部 CLI。
 
 ### Architecture
 

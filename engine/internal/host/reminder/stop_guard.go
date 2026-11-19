@@ -7,9 +7,9 @@ import (
 	"sync/atomic"
 
 	"github.com/voocel/agentcore"
-	"github.com/voocel/ainovel-cli/internal/domain"
-	"github.com/voocel/ainovel-cli/internal/host/flow"
-	"github.com/voocel/ainovel-cli/internal/store"
+	"github.com/crazytreeChen/ainovel-engine/internal/domain"
+	"github.com/crazytreeChen/ainovel-engine/internal/host/flow"
+	"github.com/crazytreeChen/ainovel-engine/internal/store"
 )
 
 // StopGuard 是"物理不可停机"的最后防线。

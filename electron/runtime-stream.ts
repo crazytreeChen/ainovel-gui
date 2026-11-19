@@ -6,7 +6,7 @@ interface StreamChunk {
   text: string
 }
 
-/** 解析 CLI stdout，允许控制标记跨多个 stdout chunk 到达。 */
+/** 解析内部引擎 stdout，允许控制标记跨多个 stdout chunk 到达。 */
 export function createStreamParser(emit: (chunk: StreamChunk) => void) {
   const decoder = new StringDecoder('utf8')
   let mode: StreamMode = 'content'

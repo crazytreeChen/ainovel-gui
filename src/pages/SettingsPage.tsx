@@ -149,14 +149,14 @@ export default function SettingsPage() {
         </div>
       </div>
 
-      {/* ainovel-cli 状态 */}
+      {/* 内置引擎状态 */}
       <div className="card mb-12">
         <div className="sidebar-section-header mb-8">AI写作引擎</div>
         {binaryInfo ? (
           <div className="flex-row items-center gap-8 mb-8">
             <span style={{ display: 'inline-block', width: 8, height: 8, borderRadius: '50%', background: binaryInfo.available ? '#7ec488' : '#e07060' }} />
             <span className={binaryInfo.available ? 'text-success' : 'text-error'} style={{ fontWeight: 'bold', fontSize: 13 }}>
-              {binaryInfo.available ? 'ainovel-cli 已就绪' : '未检测到 ainovel-cli'}
+              {binaryInfo.available ? '内置引擎已就绪' : '未检测到内置引擎'}
             </span>
             <span className="text-dim text-xs">v{binaryInfo.version || '-'}</span>
           </div>

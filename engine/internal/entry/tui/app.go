@@ -2,10 +2,10 @@ package tui
 
 import (
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/voocel/ainovel-cli/assets"
-	"github.com/voocel/ainovel-cli/internal/bootstrap"
-	"github.com/voocel/ainovel-cli/internal/host"
-	"github.com/voocel/ainovel-cli/internal/logger"
+	"github.com/crazytreeChen/ainovel-engine/assets"
+	"github.com/crazytreeChen/ainovel-engine/internal/bootstrap"
+	"github.com/crazytreeChen/ainovel-engine/internal/host"
+	"github.com/crazytreeChen/ainovel-engine/internal/logger"
 )
 
 // Run 启动 TUI。

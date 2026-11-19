@@ -3,48 +3,22 @@ export {}
 /**
  * 系统 IPC（模型/配置/更新/诊断/目录/封面）
  */
-const { state, getDB, getAinovelBinary, GUI_DATA_DIR, home } = require('../context')
+const { state, getDB, getEngineBinary, GUI_DATA_DIR, home } = require('../context')
 const { validatePath } = require('../path-validator')
 const { createLogger } = require('../logger')
 const { join, dirname, resolve, extname, sep } = require('path')
 const { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, copyFileSync, cpSync, rmSync, unlinkSync, statSync } = require('fs')
 const { execFileSync, spawn } = require('child_process')
 const { atomicWriteFileSync, atomicWriteJsonSync } = require('../file-store')
-import { ExecFileSyncOptions } from 'child_process'
+const { engineService } = require('../engine-service')
 const os = require('os')
-const net = require('net')
+const { fetchModels, generateImage } = require('../provider-service')
 const { version: APP_VERSION } = require('../../package.json')
 
 const log = createLogger('ipc:system')
 
 const CONFIG_PATH = join(home, '.ainovel', 'config.json')
 const coverExts = ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp']
-
-function runCli(binary: string, args: string[], opts: ExecFileSyncOptions = {}) {
-  return new Promise<string>((resolve, reject) => {
-    const { cwd, timeout } = opts
-    const child = spawn(binary, args, { cwd, shell: false, stdio: ['ignore', 'pipe', 'pipe'] })
-    const outChunks: Buffer[] = []
-    const errChunks: Buffer[] = []
-    let killedByTimeout = false
-    const timer: ReturnType<typeof setTimeout> | null = timeout ? setTimeout(() => { killedByTimeout = true; child.kill('SIGTERM') }, timeout) : null
-    child.stdout.on('data', (d: Buffer) => outChunks.push(d))
-    child.stderr.on('data', (d: Buffer) => errChunks.push(d))
-    child.on('error', (err: Error) => { if (timer) clearTimeout(timer); reject(err) })
-    child.on('close', (code: number | null) => {
-      if (timer) clearTimeout(timer)
-      const stdout = Buffer.concat(outChunks).toString('utf8')
-      const stderr = Buffer.concat(errChunks).toString('utf8')
-      const e = (killedByTimeout
-        ? new Error(`CLI 超时 (${timeout}ms)`)
-        : new Error(`CLI exit ${code}`)) as Error & { stdout: string; stderr: string }
-      e.stdout = stdout
-      e.stderr = stderr
-      if (killedByTimeout || code !== 0) return reject(e)
-      resolve(stdout)
-    })
-  })
-}
 
 // download-update URL 白名单：仅允许 GitHub 官方 releases 路径，防止 SSRF
 const ALLOWED_DOWNLOAD_HOST = 'github.com'
@@ -72,30 +46,11 @@ function validateInstallPath(filePath: string) {
   return true
 }
 
-function isPrivateAddress(hostname: string) {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '')
-  if (host === 'localhost' || host.endsWith('.localhost') || host === 'metadata.google.internal') return true
-  const kind = net.isIP(host)
-  if (kind === 6) return host === '::1' || host.startsWith('fc') || host.startsWith('fd') || host.startsWith('fe8') || host.startsWith('fe9') || host.startsWith('fea') || host.startsWith('feb')
-  if (kind !== 4) return false
-  const parts = host.split('.').map(Number)
-  return parts[0] === 10 || parts[0] === 127 || (parts[0] === 169 && parts[1] === 254) ||
-    (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) || (parts[0] === 192 && parts[1] === 168)
-}
-
-function validateRemoteUrl(value: string) {
-  try {
-    const parsed = new URL(value)
-    if (parsed.protocol !== 'https:' || isPrivateAddress(parsed.hostname)) return null
-    return parsed
-  } catch { return null }
-}
-
 function register(ipcMain: Electron.IpcMain) {
   // ── 目录管理 ──
   ipcMain.handle('select-directory', async () => {
-    const { dialog } = require('electron')
-    const result = await dialog.showOpenDialog({ properties: ['openDirectory'], title: '选择小说工作目录', message: '选择存放 output/ 的父目录（即运行 ainovel-cli 的工作目录）' })
+  const { dialog } = require('electron')
+    const result = await dialog.showOpenDialog({ properties: ['openDirectory'], title: '选择小说工作目录', message: '选择作品数据目录' })
     if (result.canceled || result.filePaths.length === 0) return null
     state.outputDir = result.filePaths[0]
     return state.outputDir
@@ -111,10 +66,10 @@ function register(ipcMain: Electron.IpcMain) {
   ipcMain.handle('get-directory', async () => state.outputDir)
   ipcMain.handle('open-directory', async (_e: Electron.IpcMainInvokeEvent, dir: string) => { require('electron').shell.openPath(validatePath(dir)) })
 
-  // ── CLI 二进制检查 ──
+  // ── 内置引擎检查 ──
   ipcMain.handle('check-binary', async () => {
     try {
-      const binary = getAinovelBinary()
+      const binary = getEngineBinary()
       if (!existsSync(binary)) return { available: false, version: '', path: binary }
       const version = execFileSync(binary, ['--version'], { encoding: 'utf8', shell: false }).trim()
       return { available: true, version, path: binary }
@@ -123,9 +78,9 @@ function register(ipcMain: Electron.IpcMain) {
 
   // ── 诊断 ──
   ipcMain.handle('run-diag', async () => {
-    const binary = getAinovelBinary()
+    const binary = getEngineBinary()
     const cwd = state.outputDir || require('electron').app.getPath('documents')
-    try { return await runCli(binary, ['--headless'], { cwd, timeout: 60000 }) }
+    try { return await engineService.run(binary, ['--headless'], cwd, 60000) }
     catch (e: any) { return e.stdout || e.stderr || e.message || '诊断执行失败' }
   })
 
@@ -137,10 +92,10 @@ function register(ipcMain: Electron.IpcMain) {
   })
 
   ipcMain.handle('run-simulate', async (_e: Electron.IpcMainInvokeEvent, bookId: string) => {
-    const binary = getAinovelBinary()
+    const binary = getEngineBinary()
     let cwd = state.outputDir || require('electron').app.getPath('documents')
     if (bookId) { try { const book = getDB().getBook(bookId); if (book?.workspace_dir) cwd = book.workspace_dir } catch (e: any) { log.error('run-simulate:getBook', e) } }
-    try { return await runCli(binary, ['--headless', '--prompt', '/simulate'], { cwd, timeout: 120000 }) }
+    try { return await engineService.run(binary, ['--headless', '--prompt', '/simulate'], cwd, 120000) }
     catch (e: any) { return e.stdout || e.stderr || e.message || '仿写分析执行失败' }
   })
 
@@ -456,17 +411,7 @@ ${navItems}
 
   // ── 模型管理 ──
   ipcMain.handle('fetch-models', async (_e: Electron.IpcMainInvokeEvent, baseUrl: string, apiKey: string, protocol: string) => {
-    try {
-      const remote = validateRemoteUrl(baseUrl)
-      if (!remote) return { error: 'Provider URL 必须是 HTTPS 公网地址' }
-      const url = remote.toString().replace(/\/+$/, '') + (protocol === 'openai' ? '/models' : '/v1/models')
-      const headers = { 'Authorization': 'Bearer ' + apiKey, 'Content-Type': 'application/json' }
-      const resp = await fetch(url, { headers, redirect: 'error', signal: AbortSignal.timeout(10000) })
-      if (!resp.ok) return { error: 'HTTP ' + resp.status + ': ' + resp.statusText }
-      const data = await resp.json()
-      const models = (data.data || data.models || []).map((m: any) => m.id || m.name).filter(Boolean)
-      return { models }
-    } catch (e: any) { return { error: e.message || '请求失败' } }
+    return fetchModels(baseUrl, apiKey, protocol)
   })
 
   ipcMain.handle('load-provider-config', async () => {
@@ -506,57 +451,8 @@ ${navItems}
       if (!config?.providers?.[key]) return { error: `Provider "${key}" 未配置` }
       const p = config.providers[key]
       if (!p.api_key) return { error: `Provider "${key}" API Key 未设置` }
-      const url = (p.base_url || '').replace(/\/+$/, '') + '/images/generations'
       const imageFormat = config.image_format || 'agnes'
-
-      // 根据接口格式构建请求体
-      let body: Record<string, any>
-      switch (imageFormat) {
-        case 'openai':
-          // OpenAI DALL·E 标准
-          body = {
-            model: mdl, prompt,
-            size: options?.size || '1024x1024',
-            n: 1,
-            response_format: 'b64_json',
-          }
-          break
-        case 'agnes':
-        default:
-          // Agnes AI / LiteLLM 兼容格式
-          body = {
-            model: mdl, prompt,
-            size: options?.size || '1024x1024',
-            return_base64: true,
-            extra_body: { response_format: 'b64_json' },
-          }
-          break
-      }
-      if (options?.style) body.style = options.style
-
-      const resp = await fetch(url, {
-        method: 'POST',
-        headers: { 'Authorization': 'Bearer ' + p.api_key, 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(120000),
-      })
-      const data = await resp.json()
-      if (!resp.ok) return { error: data?.error?.message || `HTTP ${resp.status}: ${resp.statusText}` }
-      const item = data?.data?.[0]
-      // 优先使用 base64 数据
-      if (item?.b64_json) return { image: `data:image/png;base64,${item.b64_json}` }
-      // 兼容返回 URL 的 provider：下载后转 base64
-      if (item?.url) {
-        const imageUrl = validateRemoteUrl(item.url)
-        if (!imageUrl) return { error: 'Provider 返回了不安全的图片地址' }
-        const imgResp = await fetch(imageUrl, { redirect: 'error', signal: AbortSignal.timeout(30000) })
-        if (!imgResp.ok) return { error: `下载图片失败: HTTP ${imgResp.status}` }
-        const arr = await imgResp.arrayBuffer()
-        const contentType = imgResp.headers.get('content-type') || 'image/png'
-        const b64 = Buffer.from(arr).toString('base64')
-        return { image: `data:${contentType};base64,${b64}` }
-      }
-      return { error: 'API 未返回图片数据' }
+      return generateImage(p, mdl, prompt, options, imageFormat)
     } catch (e: any) { return { error: e.message || '图片生成失败' } }
   })
 

@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/voocel/agentcore"
-	"github.com/voocel/ainovel-cli/internal/bootstrap"
+	"github.com/crazytreeChen/ainovel-engine/internal/bootstrap"
 )
 
 type budgetRecorder struct {
