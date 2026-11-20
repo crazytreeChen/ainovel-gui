@@ -107,8 +107,12 @@ function distribute(target) {
   run(`npx electron-builder ${flag}`)
 }
 
+function resolveTarget(args, platform) {
+  return args.find((arg) => !arg.startsWith('--')) || (platform === 'win32' ? 'win' : 'mac')
+}
+
 function main() {
-  const target = process.argv[2] || (os.platform() === 'win32' ? 'win' : 'mac')
+  const target = resolveTarget(process.argv.slice(2), os.platform())
 
   console.log(`${GREEN}═══════════════════════════════════════${RESET}`)
   console.log(`${GREEN}   AINovel GUI Build Script${RESET}`)
@@ -133,4 +137,5 @@ function main() {
   }
 }
 
-main()
+if (require.main === module) main()
+module.exports = { resolveTarget }

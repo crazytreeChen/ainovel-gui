@@ -1,14 +1,20 @@
 export {}
 
 const { spawn } = require('child_process')
+const RUN_KILL_GRACE_MS = 1000
 
 /** GUI 内部创作引擎的进程边界。IPC 层只依赖这些生命周期操作。 */
 class EngineService {
   process: any = null
+  spawnProcess: (...args: any[]) => any
+
+  constructor(spawnProcess = spawn) {
+    this.spawnProcess = spawnProcess
+  }
 
   start(binary: string, args: string[], cwd: string) {
     if (this.process && this.process.exitCode === null) throw new Error('Engine is already running')
-    this.process = spawn(binary, args, {
+    this.process = this.spawnProcess(binary, args, {
       cwd,
       stdio: ['pipe', 'pipe', 'pipe'],
       env: { ...process.env },
@@ -34,7 +40,7 @@ class EngineService {
 
   run(binary: string, args: string[], cwd: string, timeoutMs: number) {
     return new Promise<string>((resolve, reject) => {
-      const child = require('child_process').spawn(binary, args, {
+      const child = this.spawnProcess(binary, args, {
         cwd,
         shell: false,
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -42,28 +48,44 @@ class EngineService {
       const output: Buffer[] = []
       const errors: Buffer[] = []
       let timedOut = false
-      const timer = setTimeout(() => {
+      let settled = false
+      let timer: ReturnType<typeof setTimeout> | null = null
+      let killTimer: ReturnType<typeof setTimeout> | null = null
+      let finalTimer: ReturnType<typeof setTimeout> | null = null
+      const clearTimers = () => {
+        if (timer) clearTimeout(timer)
+        if (killTimer) clearTimeout(killTimer)
+        if (finalTimer) clearTimeout(finalTimer)
+      }
+      const finish = (error?: Error, value?: string) => {
+        if (settled) return
+        settled = true
+        clearTimers()
+        if (error) reject(error)
+        else resolve(value || '')
+      }
+      timer = setTimeout(() => {
         timedOut = true
         try { child.kill('SIGTERM') } catch {}
+        killTimer = setTimeout(() => {
+          try { child.kill('SIGKILL') } catch {}
+          finalTimer = setTimeout(() => finish(new Error(`Engine timeout after ${timeoutMs}ms`)), RUN_KILL_GRACE_MS)
+        }, RUN_KILL_GRACE_MS)
       }, timeoutMs)
       child.stdout.on('data', (chunk: Buffer) => output.push(chunk))
       child.stderr.on('data', (chunk: Buffer) => errors.push(chunk))
-      child.once('error', (error: Error) => {
-        clearTimeout(timer)
-        reject(error)
-      })
+      child.once('error', (error: Error) => finish(error))
       child.once('close', (code: number | null) => {
-        clearTimeout(timer)
         const stdout = Buffer.concat(output).toString('utf8')
         const stderr = Buffer.concat(errors).toString('utf8')
-        if (timedOut) return reject(new Error(`Engine timeout after ${timeoutMs}ms`))
+        if (timedOut) return finish(new Error(`Engine timeout after ${timeoutMs}ms`))
         if (code !== 0) {
           const error = new Error(`Engine exited with code ${code}`) as Error & { stdout: string; stderr: string }
           error.stdout = stdout
           error.stderr = stderr
-          return reject(error)
+          return finish(error)
         }
-        resolve(stdout)
+        finish(undefined, stdout)
       })
     })
   }
