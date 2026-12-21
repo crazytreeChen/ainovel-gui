@@ -56,6 +56,7 @@ class AppDatabase {
   }
 
   migrate() {
+    this.database.exec('CREATE TABLE IF NOT EXISTS _meta (key TEXT PRIMARY KEY, value TEXT)')
     const row = this.database.prepare('SELECT value FROM _meta WHERE key = ?').get('schema_version') as any
     let version = row ? parseInt(row.value) : 0
 

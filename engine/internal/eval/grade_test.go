@@ -4,10 +4,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/voocel/ainovel-cli/internal/diag"
-	"github.com/voocel/ainovel-cli/internal/domain"
-	"github.com/voocel/ainovel-cli/internal/store"
-	"github.com/voocel/ainovel-cli/internal/stylestat"
+	"github.com/crazytreeChen/ainovel-engine/internal/diag"
+	"github.com/crazytreeChen/ainovel-engine/internal/domain"
+	"github.com/crazytreeChen/ainovel-engine/internal/store"
+	"github.com/crazytreeChen/ainovel-engine/internal/stylestat"
 )
 
 // writerSmokeCase 是一个典型的 writer 第一章 smoke case，用于门禁测试。

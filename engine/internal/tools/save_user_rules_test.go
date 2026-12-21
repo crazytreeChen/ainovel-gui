@@ -5,10 +5,10 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/voocel/ainovel-cli/internal/errs"
-	"github.com/voocel/ainovel-cli/internal/rules"
-	"github.com/voocel/ainovel-cli/internal/store"
-	"github.com/voocel/ainovel-cli/internal/userrules"
+	"github.com/crazytreeChen/ainovel-engine/internal/errs"
+	"github.com/crazytreeChen/ainovel-engine/internal/rules"
+	"github.com/crazytreeChen/ainovel-engine/internal/store"
+	"github.com/crazytreeChen/ainovel-engine/internal/userrules"
 )
 
 // nil 模型 → 归一化降级；空 LoadOptions → 不读真实磁盘。

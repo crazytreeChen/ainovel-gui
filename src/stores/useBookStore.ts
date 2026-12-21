@@ -71,35 +71,40 @@ export const useBookStore = create<BookState>((set) => ({
   chapters: [],
   chapterContent: '',
 
-  setActiveBookId: (activeBookId) => set({ activeBookId }),
+  setActiveBookId: (activeBookId) => set((state) => activeBookId === state.activeBookId ? state : {
+    activeBookId, snapshot: emptySnapshot, events: [], chapters: [], chapterContent: '',
+  }),
 
   refreshSnapshot: async () => {
     const api = window.electronAPI
     if (!api) return
     const activeBookId = useBookStore.getState().activeBookId
     const snapshot = await api.getSnapshot(activeBookId || undefined)
-    set({ snapshot })
+    if (useBookStore.getState().activeBookId === activeBookId) set({ snapshot })
   },
 
   refreshEvents: async () => {
     const api = window.electronAPI
     if (!api) return
-    const events = await api.getEvents()
-    set({ events })
+    const activeBookId = useBookStore.getState().activeBookId
+    const events = await api.getEvents(activeBookId || undefined)
+    if (useBookStore.getState().activeBookId === activeBookId) set({ events })
   },
 
   refreshChapters: async () => {
     const api = window.electronAPI
     if (!api) return
-    const chapters = await api.listChapters()
-    set({ chapters })
+    const activeBookId = useBookStore.getState().activeBookId
+    const chapters = await api.listChapters(activeBookId || undefined)
+    if (useBookStore.getState().activeBookId === activeBookId) set({ chapters })
   },
 
   setChapterContent: (chapterContent) => set({ chapterContent }),
 
   clearEvents: async () => {
     const api = window.electronAPI
-    if (api?.clearEvents) await api.clearEvents()
+    const activeBookId = useBookStore.getState().activeBookId
+    if (api?.clearEvents) await api.clearEvents(activeBookId || undefined)
     set({ events: [] })
   },
 }))

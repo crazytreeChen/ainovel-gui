@@ -48,7 +48,7 @@ export default function ModelsPage() {
   const [selected, setSelected] = useState<string | null>(null)
   const [enabled, setEnabled] = useState<string>('')
   const [fetching, setFetching] = useState<string | null>(null)
-  const [fetchErr, setFetchErr] = useState('')
+  const [fetchErr, setFetchErr] = useState<{ key: string; message: string } | null>(null)
   const [saving, setSaving] = useState(false)
   const [saveMsg, setSaveMsg] = useState('')
   const [searchQuery, setSearchQuery] = useState('')
@@ -99,15 +99,22 @@ export default function ModelsPage() {
     setCustoms(prev => prev.map(p => p.key === key ? { ...p, [field]: value } : p))
   }
 
-  function doFetch(key: string) {
+  async function doFetch(key: string) {
     const item = itemByKey(key)
-    if (!item || !item.apiKey || !window.electronAPI) return
-    setFetching(key); setFetchErr('')
-    window.electronAPI.fetchModels(item.baseUrl, item.apiKey, item.type).then(res => {
-      if (res.error) { setFetchErr(`${item.name}: ${res.error}`) }
-      else if (res.models) { updateItem(key, 'models', res.models); updateItem(key, 'selectedModel', res.models[0] || '') }
+    if (!item || !item.apiKey.trim() || fetching) return
+    setFetching(key); setFetchErr(null)
+    try {
+      if (!window.electronAPI) throw new Error('桌面服务不可用，请在 Electron 应用中操作')
+      const res = await window.electronAPI.fetchModels(item.baseUrl, item.apiKey, item.type)
+      if (res.error) throw new Error(res.error)
+      if (!res.models?.length) throw new Error('接口未返回可用模型，请检查地址和接口权限')
+      updateItem(key, 'models', res.models)
+      updateItem(key, 'selectedModel', res.models[0])
+    } catch (error) {
+      setFetchErr({ key, message: error instanceof Error ? error.message : '获取模型失败，请重试' })
+    } finally {
       setFetching(null)
-    })
+    }
   }
 
   function handleSelect(key: string) {
@@ -189,8 +196,6 @@ export default function ModelsPage() {
         </div>
       </div>
 
-      {fetchErr && <div className="text-error text-sm mb-8 flex-shrink-0">{fetchErr}</div>}
-
       <div className="flex-1 scroll-y" style={{ paddingRight: 4 }}>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(160px, 1fr))', gap: 8, marginBottom: 12 }}>
           {filtered.map(p => (
@@ -238,7 +243,7 @@ export default function ModelsPage() {
         {selected && (() => {
           const item = itemByKey(selected)
           if (!item) return null
-          return <div ref={panelRef}><ProviderEditPanel item={item} enabled={enabled} fetching={fetching} presets={PRESETS} onUpdate={updateItem} onFetch={doFetch} onSetEnabled={setEnabled} onRemoveCustom={removeCustom} /></div>
+          return <div ref={panelRef}><ProviderEditPanel item={item} enabled={enabled} fetching={fetching} fetchError={fetchErr?.key === item.key ? fetchErr.message : ''} presets={PRESETS} onUpdate={updateItem} onFetch={doFetch} onSetEnabled={setEnabled} onRemoveCustom={removeCustom} /></div>
         })()}
 
         {/* ── 图片生成配置 ── */}

@@ -168,10 +168,10 @@ export interface ElectronAPI {
 
   // 快照/事件/章节
   getSnapshot: (bookId?: string) => Promise<UISnapshot>
-  getEvents: () => Promise<EventItem[]>
-  clearEvents: () => Promise<boolean>
-  readChapter: (chapterNum: number) => Promise<string>
-  listChapters: () => Promise<ChapterItem[]>
+  getEvents: (bookId?: string) => Promise<EventItem[]>
+  clearEvents: (bookId?: string) => Promise<boolean>
+  readChapter: (chapterNum: number, bookId?: string) => Promise<string>
+  listChapters: (bookId?: string) => Promise<ChapterItem[]>
 
   // 创作控制
   startWriting: (prompt: string, bookId?: string) => Promise<boolean>

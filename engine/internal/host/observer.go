@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"github.com/voocel/agentcore"
-	"github.com/voocel/ainovel-cli/internal/domain"
-	storepkg "github.com/voocel/ainovel-cli/internal/store"
+	"github.com/crazytreeChen/ainovel-engine/internal/domain"
+	storepkg "github.com/crazytreeChen/ainovel-engine/internal/store"
 	"sync/atomic"
 )
 

@@ -30,9 +30,9 @@ export function useIPCListeners() {
   useEffect(() => {
     if (mode === 'running') {
       const cleanupPush = window.electronAPI?.onRuntimeUpdate(() => {
-        refreshSnapshot()
-        refreshEvents()
-        refreshChapters()
+        void refreshSnapshot()
+        void refreshEvents()
+        void refreshChapters()
       })
       pollRef.current = setInterval(async () => {
         await refreshSnapshot()

@@ -33,12 +33,12 @@ jobs:
           node-version: 22.12.0
           cache: 'npm'
 
-      - name: Setup Go 1.21
+      - name: Setup Go 1.25.5
         uses: actions/setup-go@v5
         env:
           GOPROXY: https://goproxy.cn,direct
         with:
-          go-version: '1.21'
+          go-version: '1.25.5'
           cache: true
 
       # 全局注入Go PATH，解决macOS后续步骤找不到go命令
@@ -51,11 +51,13 @@ jobs:
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
-      - name: Build ainovel-cli binary
-        run: npm run build:cli
+      - name: Build internal engine
+        run: npm run build:engine
+        env:
+          GOPROXY: https://goproxy.cn,direct
 
-      - name: Build renderer & electron
-        run: npm run build
+      - name: Build renderer & Electron
+        run: npm run build:renderer && npm run build:electron
 
       - name: Build ${{ matrix.platform }}
         run: npx electron-builder --${{ matrix.target }} --publish never

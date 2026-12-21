@@ -34,9 +34,10 @@ export const useWritingStore = create<WritingState>((set, get) => ({
     const prev = s.streamOutput
     if (prev.length === 0) return { streamOutput: [entry] }
     const last = prev[prev.length - 1]
-    if (last.type === entry.type && last.text.length < 5000) {
-      prev[prev.length - 1] = { type: last.type, text: last.text + entry.text }
-      return { streamOutput: [...prev] }
+    if (last.type === entry.type) {
+      return {
+        streamOutput: [...prev.slice(0, -1), { type: last.type, text: last.text + entry.text }],
+      }
     }
     return { streamOutput: [...prev, entry] }
   }),

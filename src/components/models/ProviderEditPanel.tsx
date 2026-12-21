@@ -4,6 +4,7 @@ interface ProviderEditPanelProps {
   item: ProviderItem
   enabled: string
   fetching: string | null
+  fetchError: string
   presets: ProviderItem[]
   onUpdate: (key: string, field: string, value: any) => void
   onFetch: (key: string) => void
@@ -19,7 +20,7 @@ const inputStyle: React.CSSProperties = {
 }
 
 export default function ProviderEditPanel({
-  item, enabled, fetching, presets,
+  item, enabled, fetching, fetchError, presets,
   onUpdate, onFetch, onSetEnabled, onRemoveCustom,
 }: ProviderEditPanelProps) {
   return (
@@ -42,10 +43,13 @@ export default function ProviderEditPanel({
         <input value={item.apiKey} onChange={e => onUpdate(item.key, 'apiKey', e.target.value)}
           placeholder="API Key" type="password" style={inputStyle} />
         <button className="welcome-mode-btn btn-sm" onClick={() => onFetch(item.key)}
-          disabled={fetching === item.key || !item.apiKey}>
+          disabled={fetching !== null || !item.apiKey.trim()}
+          title={!item.apiKey.trim() ? '请先填写 API Key' : undefined}>
           {fetching === item.key ? '获取中...' : '获取模型'}
         </button>
       </div>
+      {!item.apiKey.trim() && <div className="text-muted text-xs mb-8">请先填写 API Key</div>}
+      {fetchError && <div className="text-error text-sm mb-8" role="alert">{fetchError}</div>}
 
       {item.models.length > 0 && (
         <div className="flex-row items-center gap-6 mb-8">

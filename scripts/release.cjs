@@ -14,7 +14,7 @@
  *   - git (已配置 remote origin)
  *   - gh CLI 并已登录 (brew install gh && gh auth login)
  *   - Node.js >= 18
- *   - Go >= 1.21 (用于编译 ainovel-cli)
+ *   - Go >= 1.25.5 (用于编译 GUI 内置引擎)
  *
  * 产物目录: release/
  *    macOS:  AINovel-{version}-mac-arm64.dmg / .zip

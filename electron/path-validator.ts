@@ -7,7 +7,8 @@ export {}
  * 任何未落在白名单基目录之下的路径都会被拒绝。
  */
 const { app } = require('electron')
-const { resolve, sep } = require('path')
+const { resolve, sep, dirname } = require('path')
+const { realpathSync } = require('fs')
 const { state, GUI_DATA_DIR, home } = require('./context')
 
 function getAllowedBases() {
@@ -32,6 +33,14 @@ function isUnder(child: string, parent: string) {
   return c.startsWith(p + sep)
 }
 
+function realPathForCheck(input: string): string {
+  try { return realpathSync(input) } catch {
+    const parent = dirname(input)
+    if (parent === input) return resolve(input)
+    return resolve(realPathForCheck(parent), input.slice(parent.length))
+  }
+}
+
 /**
  * 校验并规范化路径。
  * @param {string} input 待校验的路径
@@ -48,13 +57,21 @@ function validatePath(input: string) {
     throw new Error('路径包含非法的 .. 段')
   }
 
-  const resolved = resolve(input)
+  const resolved = realPathForCheck(resolve(input))
   const bases = getAllowedBases()
   for (const base of bases) {
-    if (isUnder(resolved, base)) return resolved
+    const realBase = realPathForCheck(base)
+    if (isUnder(resolved, realBase)) return resolved
   }
 
   throw new Error('路径超出允许范围')
 }
 
-module.exports = { validatePath }
+function validateBookId(id: string) {
+  if (typeof id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)) {
+    throw new Error('书籍 ID 无效')
+  }
+  return id
+}
+
+module.exports = { validatePath, validateBookId }

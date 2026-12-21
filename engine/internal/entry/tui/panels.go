@@ -5,7 +5,7 @@ import (
 
 	"github.com/charmbracelet/bubbles/viewport"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/voocel/ainovel-cli/internal/host"
+	"github.com/crazytreeChen/ainovel-engine/internal/host"
 )
 
 // renderTopBar 渲染顶部状态栏。
@@ -18,7 +18,7 @@ func renderTopBar(snap host.UISnapshot, width int, spinnerFrame, version string)
 
 	var infoParts []string
 	if version != "" {
-		infoParts = append(infoParts, "ainovel-cli "+version)
+		infoParts = append(infoParts, "ainovel-engine "+version)
 	}
 	if snap.Provider != "" {
 		infoParts = append(infoParts, snap.Provider)

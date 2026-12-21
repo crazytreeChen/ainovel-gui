@@ -8,8 +8,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/voocel/ainovel-cli/internal/tools"
-	"github.com/voocel/ainovel-cli/internal/utils"
+	"github.com/crazytreeChen/ainovel-engine/internal/tools"
+	"github.com/crazytreeChen/ainovel-engine/internal/utils"
 )
 
 type terminalAskUser struct {

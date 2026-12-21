@@ -18,4 +18,9 @@ describe('translateEventSummary', () => {
     const result = translateEventSummary('<test & more>')
     expect(result).toContain('test')
   })
+
+  it('translates internal agent and tool identifiers into Chinese', () => {
+    expect(translateEventSummary('architect_long（创作要求）')).toBe('长篇规划师（创作要求）')
+    expect(translateEventSummary('save_foundation[premise]')).toBe('保存基础设定[故事前提]')
+  })
 })

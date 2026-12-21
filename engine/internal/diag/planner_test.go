@@ -3,7 +3,7 @@ package diag
 import (
 	"testing"
 
-	"github.com/voocel/ainovel-cli/internal/domain"
+	"github.com/crazytreeChen/ainovel-engine/internal/domain"
 )
 
 func TestPlanActionsOnlyHighConfSafe(t *testing.T) {

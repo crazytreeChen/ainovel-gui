@@ -5,11 +5,11 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/voocel/ainovel-cli/internal/domain"
-	"github.com/voocel/ainovel-cli/internal/entry/startup"
-	"github.com/voocel/ainovel-cli/internal/host"
-	"github.com/voocel/ainovel-cli/internal/host/imp"
-	"github.com/voocel/ainovel-cli/internal/utils"
+	"github.com/crazytreeChen/ainovel-engine/internal/domain"
+	"github.com/crazytreeChen/ainovel-engine/internal/entry/startup"
+	"github.com/crazytreeChen/ainovel-engine/internal/host"
+	"github.com/crazytreeChen/ainovel-engine/internal/host/imp"
+	"github.com/crazytreeChen/ainovel-engine/internal/utils"
 )
 
 const maxPromptEventRunes = 160

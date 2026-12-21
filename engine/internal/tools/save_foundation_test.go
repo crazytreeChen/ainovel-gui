@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/voocel/ainovel-cli/internal/domain"
-	"github.com/voocel/ainovel-cli/internal/store"
+	"github.com/crazytreeChen/ainovel-engine/internal/domain"
+	"github.com/crazytreeChen/ainovel-engine/internal/store"
 )
 
 func TestSaveFoundationPersistsPlanningTier(t *testing.T) {
@@ -402,6 +402,87 @@ func TestSaveFoundationAcceptsDirectJSONArrayContent(t *testing.T) {
 	outline, err := store.Outline.LoadOutline()
 	if err != nil {
 		t.Fatalf("LoadOutline: %v", err)
+	}
+	if len(outline) != 1 || outline[0].Title != "第一章" {
+		t.Fatalf("unexpected outline: %+v", outline)
+	}
+}
+
+func TestSaveFoundationRepairsUnescapedQuotesInCharactersJSON(t *testing.T) {
+	dir := t.TempDir()
+	s := store.NewStore(dir)
+	if err := s.Init(); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+
+	tool := NewSaveFoundationTool(s)
+	malformed := `[
+  {
+    "name": "陆沉",
+    "role": "主角",
+    "description": "他曾自称"灰脉"，后来被宗门追猎。",
+    "arc": "前期从"被追猎者"转向主动求索。",
+    "traits": ["冷静", "执着"]
+  }
+]`
+	args, err := json.Marshal(map[string]any{
+		"type":    "characters",
+		"content": malformed,
+	})
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+
+	raw, err := tool.Execute(context.Background(), args)
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	var result map[string]any
+	if err := json.Unmarshal(raw, &result); err != nil {
+		t.Fatalf("Unmarshal result: %v", err)
+	}
+	if result["json_repaired"] != true {
+		t.Fatalf("expected repaired result marker, got %+v", result)
+	}
+
+	characters, err := s.Characters.Load()
+	if err != nil {
+		t.Fatalf("Load characters: %v", err)
+	}
+	if len(characters) != 1 {
+		t.Fatalf("expected one character, got %d", len(characters))
+	}
+	if characters[0].Description != `他曾自称"灰脉"，后来被宗门追猎。` {
+		t.Fatalf("unexpected description: %q", characters[0].Description)
+	}
+	if characters[0].Arc != `前期从"被追猎者"转向主动求索。` {
+		t.Fatalf("unexpected arc: %q", characters[0].Arc)
+	}
+}
+
+func TestSaveFoundationRepairsMissingAndTrailingCommas(t *testing.T) {
+	dir := t.TempDir()
+	s := store.NewStore(dir)
+	if err := s.Init(); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+
+	tool := NewSaveFoundationTool(s)
+	malformed := `[{"chapter":1 "title":"第一章","core_event":"主角登场","hook":"继续","scenes":[],}]`
+	args, err := json.Marshal(map[string]any{
+		"type":    "outline",
+		"content": malformed,
+	})
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+
+	if _, err := tool.Execute(context.Background(), args); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	outline, err := s.Outline.LoadOutline()
+	if err != nil {
+		t.Fatalf("Load outline: %v", err)
 	}
 	if len(outline) != 1 || outline[0].Title != "第一章" {
 		t.Fatalf("unexpected outline: %+v", outline)

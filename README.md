@@ -1,7 +1,7 @@
 # AINovel GUI
 
 > AI 辅助长篇小说创作引擎的桌面图形界面  
-> 基于 [ainovel-cli](https://github.com/crazytreeChen/ainovel-cli) 的全功能可视化客户端
+> 独立运行的 AI 长篇小说创作桌面应用
 
 ---
 
@@ -38,7 +38,7 @@
 |------|------|
 | 实时状态栏 | 运行态/阶段/流程/已完成章数/字数统计 |
 | 事件流监控 | DISPATCH / DONE / TOOL / ERROR / SYSTEM / AGENT 事件分类展示 |
-| 实时输出 | AI 流式输出（思考过程 + 正文分块渲染） |
+| 实时输出 | 分块展示思考过程、Markdown 正文与中文设定预览 |
 | 输入干预 | 随时暂停，发送指令引导创作方向 |
 | 开始/暂停/继续 | 完整的创作生命周期控制 |
 
@@ -55,16 +55,12 @@
 
 ### 前置条件
 
-- **Node.js** ≥ 18
-- **npm** ≥ 9
-- **ainovel-cli** 命令行工具
+- **Node.js** ≥ 22.12（推荐使用仓库根目录 `.nvmrc` 指定版本）
+- **npm** ≥ 10
+- **Go** ≥ 1.25.5（仅开发构建内置创作引擎时需要，最终用户无需安装）
 
 ```bash
-# 安装 ainovel-cli（如未安装）
-curl -fsSL https://raw.githubusercontent.com/voocel/ainovel-cli/main/scripts/install.sh | sh
-
-# 或通过 Go 安装
-go install github.com/voocel/ainovel-cli/cmd/ainovel-cli@latest
+# 创作引擎由应用随包提供，用户无需额外安装命令行工具
 ```
 
 ### 开发模式
@@ -73,7 +69,7 @@ go install github.com/voocel/ainovel-cli/cmd/ainovel-cli@latest
 # 安装依赖
 npm install
 
-# 启动开发环境（前端热更新 + Electron）
+# 启动开发环境（前端热更新 + Electron + 内置引擎）
 npm run electron:dev
 ```
 
@@ -150,7 +146,7 @@ ainovel-gui/
 │       └── host/                 # 宿主环境交互
 ├── scripts/
 │   ├── build.js                  # 构建脚本
-│   ├── build-cli.cjs              # ainovel-cli 子模块编译
+│   ├── build-engine.cjs           # 编译 GUI 内置创作引擎
 │   └── generate-icons.js         # 图标生成
 ├── build/                        # 构建资源（图标等）
 ├── package.json                  # 依赖 + electron-builder 配置
@@ -184,12 +180,12 @@ ainovel-gui/
 └──────────────────────┬───────────────────────────────┘
                        │ spawn + stdin/stdout
 ┌──────────────────────▼───────────────────────────────┐
-│              ainovel-cli (headless)                    │
+│              GUI 内置创作引擎                          │
 │          AI Novel Writing Engine (Go)                  │
 └──────────────────────────────────────────────────────┘
 ```
 
-GUI 通过 IPC 与 Electron 主进程通信，主进程通过子进程启动 `ainovel-cli --headless`，读取其 `output/` 目录中的 JSON/Markdown 产物获取进度，通过 stdin/stdout 发送用户交互指令。作品元数据通过 SQLite (`better-sqlite3`) 持久化存储于 `~/.ainovel-gui/` 目录。
+GUI 通过 IPC 与 Electron 主进程通信，主进程启动随应用构建的内部创作引擎，读取作品数据并通过内部服务协调 AI 推理、创作流程和持久化。作品元数据通过 SQLite (`better-sqlite3`) 持久化存储于 `~/.ainovel-gui/` 目录。
 
 ---
 
@@ -240,13 +236,12 @@ npm run generate-icons   # 从 SVG 生成多尺寸图标
 | Windows | NSIS 安装包 / ZIP | x64 |
 | Linux | AppImage / DEB | x64 |
 
-支持三平台自动构建，`ainovel-cli` 二进制通过 `extraResources` 随应用一起打包分发。
+支持三平台自动构建，内部创作引擎通过 `extraResources` 随应用一起打包分发。
 
 ---
 
 ## 致敬
 
-- [voocel/ainovel-cli](https://github.com/voocel/ainovel-cli) — 社区 fork，提供安装脚本与持续维护
 
 ---
 
