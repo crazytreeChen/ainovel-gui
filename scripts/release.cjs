@@ -164,7 +164,8 @@ async function buildAll() {
 
   // Step 4: 编译 macOS
   if (!SKIP_MAC) {
-    header('编译 macOS (arm64)')
+    header('编译 macOS (x64 + arm64)')
+    run('npm run build:engine -- --target=mac')
     log('正在打包 macOS DMG + zip...')
     run('npx electron-builder --mac', { timeout: 600000 })
     ok('macOS 编译完成')
@@ -174,7 +175,8 @@ async function buildAll() {
 
   // Step 5: 编译 Windows
   if (!SKIP_WIN) {
-    header('编译 Windows (x64)')
+    header('编译 Windows (x64 + arm64 + ia32)')
+    run('npm run build:engine -- --target=win')
     log('正在打包 Windows NSIS + zip...')
     run('npx electron-builder --win', { timeout: 1800000 })
     ok('Windows 编译完成')

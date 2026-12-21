@@ -51,9 +51,9 @@ function run(cmd, opts = {}) {
   return execSync(cmd, { cwd: ROOT, stdio: 'inherit', ...opts })
 }
 
-function buildEngine() {
+function buildEngine(target) {
   log('engine', 'Building internal engine...')
-  execFileSync(process.execPath, [join(ROOT, 'scripts', 'build-engine.cjs')], {
+  execFileSync(process.execPath, [join(ROOT, 'scripts', 'build-engine.cjs'), `--target=${target}`], {
     cwd: ROOT,
     stdio: 'inherit',
   })
@@ -121,7 +121,7 @@ function main() {
   console.log(`${GREEN}═══════════════════════════════════════${RESET}`)
 
   generateIcons()
-  buildEngine()
+  buildEngine(target)
   cleanNodeModules()
   buildApp()
   distribute(target)

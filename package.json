@@ -8,6 +8,11 @@
     "node": ">=22.12.0",
     "npm": ">=10"
   },
+  "homepage": "https://github.com/crazytreeChen/ainovel-gui",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/crazytreeChen/ainovel-gui.git"
+  },
   "main": "dist-electron/main.js",
   "scripts": {
     "dev": "vite",
@@ -21,13 +26,13 @@
     "postinstall": "node scripts/build-engine.cjs --check",
     "electron:dev": "concurrently -k \"vite\" \"wait-on tcp:5173 && npm run build:engine && tsc -p electron/tsconfig.json && cross-env NODE_ENV=development NODE_USE_SYSTEM_CA=1 electron dist-electron/main.js\"",
     "electron:start": "npm run build && cross-env NODE_USE_SYSTEM_CA=1 electron dist-electron/main.js",
-    "pack": "npm run build && electron-builder --dir",
-    "dist:mac": "npm run build && electron-builder --mac",
-    "dist:mac:opt": "npm run build:optimized && electron-builder --mac",
-    "dist:win": "npm run build && electron-builder --win",
-    "dist:win:opt": "npm run build:optimized && electron-builder --win",
-    "dist:linux": "npm run build && electron-builder --linux",
-    "dist:all": "npm run build && electron-builder --mac --win --linux",
+    "pack": "npm run build && npm run build:engine -- --target=host && electron-builder --dir",
+    "dist:mac": "npm run build && npm run build:engine -- --target=mac && electron-builder --mac",
+    "dist:mac:opt": "npm run build:optimized && npm run build:engine -- --target=mac && electron-builder --mac",
+    "dist:win": "npm run build && npm run build:engine -- --target=win && electron-builder --win",
+    "dist:win:opt": "npm run build:optimized && npm run build:engine -- --target=win && electron-builder --win",
+    "dist:linux": "npm run build && npm run build:engine -- --target=linux && electron-builder --linux",
+    "dist:all": "npm run build && npm run build:engine -- --target=all && electron-builder --mac --win --linux",
     "release": "node scripts/release.cjs",
     "release:build-only": "node scripts/release.cjs --build-only",
     "release:dry-run": "node scripts/release.cjs --dry-run",
@@ -108,7 +113,7 @@
     ],
     "extraResources": [
       {
-        "from": "build/ainovel-engine/bin/",
+        "from": "build/ainovel-engine/${os}/${arch}/",
         "to": "ainovel-engine",
         "filter": [
           "**/*"
@@ -176,18 +181,31 @@
         {
           "target": "nsis",
           "arch": [
-            "x64"
+            "x64",
+            "arm64",
+            "ia32"
           ]
         },
         {
           "target": "zip",
+          "arch": [
+            "x64",
+            "arm64",
+            "ia32"
+          ]
+        },
+        {
+          "target": "portable",
           "arch": [
             "x64"
           ]
         }
       ],
       "icon": "build/icon.ico",
-      "artifactName": "${productName}-${version}-win-x64.${ext}"
+      "artifactName": "${productName}-${version}-win-${arch}.${ext}"
+    },
+    "portable": {
+      "artifactName": "${productName}-${version}-win-${arch}-portable.${ext}"
     },
     "nsis": {
       "oneClick": false,
@@ -206,18 +224,43 @@
         {
           "target": "AppImage",
           "arch": [
-            "x64"
+            "x64",
+            "arm64"
           ]
         },
         {
           "target": "deb",
           "arch": [
-            "x64"
+            "x64",
+            "arm64"
+          ]
+        },
+        {
+          "target": "rpm",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        },
+        {
+          "target": "tar.gz",
+          "arch": [
+            "x64",
+            "arm64"
           ]
         }
       ],
       "category": "Office",
-      "icon": "build/icons"
+      "icon": "build/icons",
+      "maintainer": "crazytree <crazytree@users.noreply.github.com>",
+      "synopsis": "AI 小说创作桌面应用",
+      "description": "AINovel 是独立的桌面小说创作管理平台，内置创作引擎，支持多本书并行管理、大纲、章节和角色管理。",
+      "desktop": {
+        "Name": "AINovel",
+        "Comment": "AI 小说创作桌面应用",
+        "Categories": "Office;TextEditor;"
+      },
+      "artifactName": "${productName}-${version}-linux-${arch}.${ext}"
     }
   }
 }

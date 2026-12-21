@@ -42,8 +42,9 @@ Thumbs.db
 # Electron / Vite build assets
 build/icon.iconset/
 
-# ainovel-cli 二进制（编译产物）
-build/ainovel-cli/bin/
+# 引擎编译产物
+build/ainovel-cli/
+build/ainovel-engine/
 
 cicd/
 package-lock.json
