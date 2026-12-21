@@ -7,10 +7,11 @@ const { state, getDB, getEngineBinary, GUI_DATA_DIR, home } = require('../contex
 const { validatePath } = require('../path-validator')
 const { createLogger } = require('../logger')
 const { join, dirname, resolve, extname, sep } = require('path')
-const { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, copyFileSync, cpSync, rmSync, unlinkSync, statSync } = require('fs')
+const { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, copyFileSync, cpSync, unlinkSync, statSync } = require('fs')
 const { execFileSync, spawn } = require('child_process')
 const { atomicWriteFileSync, atomicWriteJsonSync } = require('../file-store')
 const { engineService } = require('../engine-service')
+const { sanitizeExportName, createUniqueExportDirectory } = require('../export-utils')
 const os = require('os')
 const { fetchModels, generateImage } = require('../provider-service')
 const { version: APP_VERSION } = require('../../package.json')
@@ -166,7 +167,7 @@ function register(ipcMain: Electron.IpcMain) {
         if (!isNaN(fromN)) exportChapters = completedChapters.filter(c => c.num >= fromN && c.num <= (isNaN(toN) ? fromN : toN))
       }
 
-      const bookName = book.name || '未命名'
+      const bookName = sanitizeExportName(book.name)
 
       // ── 弹出保存对话框让用户选择位置 ──
       const { dialog } = require('electron')
@@ -177,10 +178,7 @@ function register(ipcMain: Electron.IpcMain) {
           properties: ['openDirectory', 'createDirectory'],
         })
         if (dirResult.canceled || dirResult.filePaths.length === 0) return '导出已取消'
-        const outDir = join(dirResult.filePaths[0], `${bookName}_完整项目`)
-        if (existsSync(outDir)) {
-          for (const f of readdirSync(outDir)) rmSync(join(outDir, f), { recursive: true, force: true })
-        } else mkdirSync(outDir, { recursive: true })
+        const outDir = createUniqueExportDirectory(dirResult.filePaths[0], `${bookName}_完整项目`)
         // 拷贝 bookDir 下所有文件
         if (existsSync(bookDir)) {
           for (const f of readdirSync(bookDir)) {
@@ -286,7 +284,7 @@ function register(ipcMain: Electron.IpcMain) {
           return html.join('\n')
         }
 
-        const safeName = bookName.replace(/[<>:"/\\|?*]/g, '_').trim() || 'novel'
+        const safeName = bookName
         const stream = fse.createWriteStream(outPath)
         const archive = new ZipArchive({ zlib: { level: 9 } })
         archive.pipe(stream)

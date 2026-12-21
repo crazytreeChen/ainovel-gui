@@ -11,6 +11,7 @@ const { existsSync, mkdirSync, readFileSync, readdirSync } = require('fs')
 const { atomicWriteFileSync, atomicWriteJsonSync } = require('../file-store')
 const { resolveBookDir, readJson, readText, writeJson, writeText } = require('../book-store')
 const { normalizeChapterMarkdown, getFirstMarkdownTitle, cleanChapterTitle } = require('../utils')
+const { projectOutlineTimeline } = require('../timeline-projection')
 
 const log = createLogger('ipc:workspace')
 
@@ -31,6 +32,19 @@ function getBookDirById(id: string) {
 
 function readStoreJSONAt(dir: string, rel: string) {
   return readJson(dir, rel)
+}
+
+function readActiveStoreJSONAt(dir: string, rel: string) {
+  const direct = readStoreJSONAt(dir, rel)
+  if (direct) return direct
+  const outputDir = join(dir, 'output')
+  if (!existsSync(outputDir)) return null
+  for (const entry of readdirSync(outputDir, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue
+    const nested = readStoreJSONAt(join(outputDir, entry.name), rel)
+    if (nested) return nested
+  }
+  return null
 }
 
 function readFirstStoreJSONAt(dir: string, rels: string[]) {
@@ -242,20 +256,33 @@ function register(ipcMain: Electron.IpcMain) {
   ipcMain.handle('get-book-timeline', async (_e: Electron.IpcMainInvokeEvent, id: string) => {
     const dir = getBookDirById(id)
     if (!dir) return null
+    const db = getDB()
+    let timeline: any[] = []
+    let foreshadow: any[] = []
+    let relationships: any[] = []
+    let stateChanges: any[] = []
     try {
-      const events = getDB().getTimelineEvents(id)
-      if (events?.length) return { timeline: events, foreshadow: getDB().getForeshadowEntries(id), relationships: getDB().getRelationshipEntries(id), stateChanges: getDB().getStateChanges(id) }
+      timeline = db.getTimelineEvents(id) || []
+      foreshadow = db.getForeshadowEntries(id) || []
+      relationships = db.getRelationshipEntries(id) || []
+      stateChanges = db.getStateChanges(id) || []
     } catch (e: any) { log.error('get-timeline:sqlite', e) }
-    const timeline = readStoreJSONAt(dir, 'timeline.json') || []
-    const foreshadow = readStoreJSONAt(dir, 'foreshadow_ledger.json') || []
-    const relationships = readStoreJSONAt(dir, 'relationship_state.json') || []
-    const stateChanges = readStoreJSONAt(dir, 'meta/state_changes.json') || []
+    if (!timeline.length) timeline = readActiveStoreJSONAt(dir, 'timeline.json') || []
+    if (!foreshadow.length) foreshadow = readActiveStoreJSONAt(dir, 'foreshadow_ledger.json') || []
+    if (!relationships.length) relationships = readActiveStoreJSONAt(dir, 'relationship_state.json') || []
+    if (!stateChanges.length) stateChanges = readActiveStoreJSONAt(dir, 'meta/state_changes.json') || []
     try {
       if (timeline.length) getDB().saveTimelineEvents(id, timeline)
       if (foreshadow.length) getDB().saveForeshadowEntries(id, foreshadow)
       if (relationships.length) getDB().saveRelationshipEntries(id, relationships)
       if (stateChanges.length) getDB().saveStateChanges(id, stateChanges)
     } catch (e: any) { log.error('get-timeline:sync', e) }
+    if (!timeline.length) {
+      let outline: any[] = []
+      try { outline = db.getOutlineEntries(id) || [] } catch (e: any) { log.error('get-timeline:outline', e) }
+      if (!outline.length) outline = readActiveStoreJSONAt(dir, 'outline.json') || []
+      timeline = projectOutlineTimeline(outline)
+    }
     return { timeline, foreshadow, relationships, stateChanges }
   })
 

@@ -1,6 +1,6 @@
 {
   "name": "ainovel-gui",
-  "version": "0.6.5",
+  "version": "0.6.6",
   "description": "AINovel - 独立 AI 长篇小说创作桌面应用",
   "author": "crazytree",
   "license": "MIT",
@@ -19,8 +19,8 @@
     "clean:modules": "node scripts/clean-node-modules.cjs",
     "clean:modules:dry": "node scripts/clean-node-modules.cjs --dry-run",
     "postinstall": "node scripts/build-engine.cjs --check",
-    "electron:dev": "concurrently -k \"vite\" \"wait-on tcp:5173 && npm run build:engine && tsc -p electron/tsconfig.json && cross-env NODE_ENV=development electron dist-electron/main.js\"",
-    "electron:start": "npm run build && electron dist-electron/main.js",
+    "electron:dev": "concurrently -k \"vite\" \"wait-on tcp:5173 && npm run build:engine && tsc -p electron/tsconfig.json && cross-env NODE_ENV=development NODE_USE_SYSTEM_CA=1 electron dist-electron/main.js\"",
+    "electron:start": "npm run build && cross-env NODE_USE_SYSTEM_CA=1 electron dist-electron/main.js",
     "pack": "npm run build && electron-builder --dir",
     "dist:mac": "npm run build && electron-builder --mac",
     "dist:mac:opt": "npm run build:optimized && electron-builder --mac",

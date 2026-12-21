@@ -156,6 +156,11 @@ export const EVENT_SUMMARY_LABELS: Record<string, string> = {
   check_consistency: '一致性检查',
   novel_context: '小说上下文',
   save_user_rules: '保存用户规则',
+  save_foundation: '保存基础设定',
+  premise: '故事前提',
+  characters: '角色设定',
+  world_rules: '世界规则',
+  layered_outline: '分层大纲',
   load_user_rules: '加载用户规则',
   update_outline: '更新大纲',
   update_characters: '更新角色',
@@ -186,10 +191,11 @@ export const EVENT_SUMMARY_LABELS: Record<string, string> = {
 
 /** 翻译事件摘要中的英文关键词为中文 */
 export function translateEventSummary(summary: string): string {
+  let translated = summary
   for (const [en, zh] of Object.entries(EVENT_SUMMARY_LABELS)) {
-    if (summary.includes(en)) {
-      return summary.replace(new RegExp(en, 'g'), zh)
+    if (translated.includes(en)) {
+      translated = translated.replace(new RegExp(en, 'g'), zh)
     }
   }
-  return summary
+  return translated
 }

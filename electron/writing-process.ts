@@ -2,6 +2,19 @@ export {}
 
 import { createStreamParser } from './runtime-stream'
 
+function compactStderr(stderr: string) {
+  const lines = stderr.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
+  const recent = lines.slice(-40)
+  const compacted: Array<{ line: string; count: number }> = []
+  for (const line of recent) {
+    const normalized = line.replace(/^\[\d{2}:\d{2}:\d{2}\]\s+/, '')
+    const previous = compacted[compacted.length - 1]
+    if (previous && previous.line.replace(/^\[\d{2}:\d{2}:\d{2}\]\s+/, '') === normalized) previous.count++
+    else compacted.push({ line, count: 1 })
+  }
+  return compacted.slice(-12).map(({ line, count }) => `${line}${count > 1 ? ` ×${count}` : ''}`).join('\n')
+}
+
 function createWritingProcessService({ state, engineService, runtimeSync, log, onProcessExited }: any) {
   function parseStderrLine(line: string) {
     const match = line.match(/\[(\d{2}:\d{2}:\d{2})\]\s+\[(\w+)\]\s+(.*)/)
@@ -60,7 +73,9 @@ function createWritingProcessService({ state, engineService, runtimeSync, log, o
         state.runtimeSyncBookId = ''
         state.runtimeSyncDir = ''
       }
-      if (exitCode !== 0 && stderrTail) log.error(`${label}:exit`, { code: exitCode, stderr: stderrTail })
+      if (exitCode !== 0 && stderrTail) {
+        log.error(`${label}:exit`, { code: exitCode, stderr: compactStderr(stderrTail) })
+      }
       onExit?.(exitCode)
       onProcessExited(exitCode, bookId)
     }

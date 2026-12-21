@@ -60,4 +60,29 @@ describe('createWritingProcessService', () => {
     expect(onProcessExited).toHaveBeenCalledOnce()
     expect(onProcessExited).toHaveBeenCalledWith(-1, 'book-2')
   })
+
+  it('compacts duplicate stderr events in exit logs', () => {
+    const proc = createFakeProcess()
+    const log = { error: vi.fn() }
+    const service = createWritingProcessService({
+      state: { activeWritingBookId: 'book-3', ainovelProcess: proc, engineEvents: [] },
+      runtimeSync: { stop: vi.fn() },
+      engineService: { release: vi.fn() },
+      log,
+      onProcessExited: vi.fn(),
+    })
+    service.attach(proc, 'test-writing')
+
+    proc.stderr.emit('data', Buffer.from(
+      '[12:00:00] [TOOL] save_foundation\n'
+      + '[12:00:01] [TOOL] save_foundation\n'
+      + '[12:00:02] [TOOL] save_foundation\n',
+    ))
+    proc.emit('exit', 1)
+
+    expect(log.error).toHaveBeenCalledWith('test-writing:exit', {
+      code: 1,
+      stderr: expect.stringContaining('[TOOL] save_foundation ×3'),
+    })
+  })
 })

@@ -205,6 +205,15 @@ html, body, #root {
 }
 .event-time { color: var(--color-dim); margin-right: 4px; }
 .event-icon { margin-right: 2px; }
+.event-count {
+  margin-left: 6px; padding: 0 4px; border: 1px solid currentColor;
+  border-radius: 8px; font-size: 9px; opacity: .8;
+}
+.event-detail {
+  margin: 3px 0 6px 52px; padding: 4px 6px; white-space: pre-wrap;
+  color: var(--color-dim); background: var(--color-surface-2);
+  border-left: 2px solid currentColor;
+}
 
 /* ── 大纲 ── */
 .outline-item {

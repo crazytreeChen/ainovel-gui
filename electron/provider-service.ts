@@ -2,6 +2,17 @@ export {}
 
 const net = require('net')
 
+function providerFetch(input: string, init: RequestInit) {
+  if (process.versions.electron) return require('electron').net.fetch(input, init)
+  return fetch(input, init)
+}
+
+function networkErrorMessage(error: any) {
+  const cause = error?.cause
+  const detail = cause?.code || cause?.message
+  return detail ? `${error?.message || '请求失败'} (${detail})` : error?.message || '请求失败'
+}
+
 function isPrivateAddress(hostname: string) {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, '')
   if (host === 'localhost' || host.endsWith('.localhost') || host === 'metadata.google.internal') return true
@@ -14,7 +25,10 @@ function isPrivateAddress(hostname: string) {
       const second = groups[7]
       return isPrivateAddress(`${first >> 8}.${first & 255}.${second >> 8}.${second & 255}`)
     }
-    return groups.every((group) => group === 0) || host === '::1' || /^(fc|fd|fe8|fe9|fea|feb)/.test(host)
+    if (groups.slice(0, 6).every((group) => group === 0)) return true
+    return (groups[0] & 0xfe00) === 0xfc00 ||
+      (groups[0] & 0xffc0) === 0xfe80 ||
+      (groups[0] & 0xff00) === 0xff00
   }
   if (kind !== 4) return false
   const parts = host.split('.').map(Number)
@@ -48,7 +62,7 @@ async function fetchModels(baseUrl: string, apiKey: string, protocol: string) {
   const suffix = protocol === 'openai' ? '/models' : '/v1/models'
   const url = remote.toString().replace(/\/+$/, '') + suffix
   try {
-    const response = await fetch(url, {
+    const response = await providerFetch(url, {
       headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
       redirect: 'error',
       signal: AbortSignal.timeout(10000),
@@ -58,7 +72,7 @@ async function fetchModels(baseUrl: string, apiKey: string, protocol: string) {
     const models = (data.data || data.models || []).map((item: any) => item.id || item.name).filter(Boolean)
     return { models }
   } catch (error: any) {
-    return { error: error?.message || '请求失败' }
+    return { error: networkErrorMessage(error) }
   }
 }
 
@@ -71,7 +85,7 @@ async function generateImage(provider: any, model: string, prompt: string, optio
     ...(format === 'openai' ? { n: 1, response_format: 'b64_json' } : { return_base64: true, extra_body: { response_format: 'b64_json' } }),
   }
   if (options?.style) body.style = options.style
-  const response = await fetch(url, {
+  const response = await providerFetch(url, {
     method: 'POST',
     headers: { Authorization: `Bearer ${provider.api_key}`, 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
