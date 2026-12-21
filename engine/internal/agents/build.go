@@ -10,10 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/voocel/agentcore"
-	corecontext "github.com/voocel/agentcore/context"
-	"github.com/voocel/agentcore/llm"
-	"github.com/voocel/agentcore/subagent"
 	"github.com/crazytreeChen/ainovel-engine/assets"
 	"github.com/crazytreeChen/ainovel-engine/internal/agents/ctxpack"
 	"github.com/crazytreeChen/ainovel-engine/internal/bootstrap"
@@ -23,7 +19,20 @@ import (
 	"github.com/crazytreeChen/ainovel-engine/internal/store"
 	"github.com/crazytreeChen/ainovel-engine/internal/tools"
 	"github.com/crazytreeChen/ainovel-engine/internal/userrules"
+	"github.com/voocel/agentcore"
+	corecontext "github.com/voocel/agentcore/context"
+	"github.com/voocel/agentcore/llm"
+	"github.com/voocel/agentcore/subagent"
 )
+
+const chineseOutputPolicy = `## 输出语言
+- 所有用户可见的正文、标题、说明、摘要、审阅意见、思考过程和工具参数值必须使用简体中文。
+- 英文仅允许出现在协议规定的工具名、JSON 字段名、模型标识、代码或确有必要的专有名词中。
+- 角色名、书名和故事术语优先使用中文命名；确需保留外文专有名词时，首次出现使用“中文名（英文）”。`
+
+func withChineseOutput(prompt string) string {
+	return strings.TrimSpace(prompt) + "\n\n" + chineseOutputPolicy
+}
 
 // agentToRole 把 subagent name 归一为 ModelSet 认得的 role 名。
 // architect_short / architect_long 都共用同一个 architect role 配置。
@@ -193,7 +202,7 @@ func BuildCoordinator(
 		Name:               "architect_short",
 		Description:        "短篇规划师：为单卷、单冲突、高密度故事生成紧凑设定与扁平大纲",
 		Model:              architectModel,
-		SystemPrompt:       bundle.Prompts.ArchitectShort,
+		SystemPrompt:       withChineseOutput(bundle.Prompts.ArchitectShort),
 		Tools:              architectTools,
 		MaxTurns:           15,
 		MaxRetries:         subagentMaxRetries,
@@ -210,7 +219,7 @@ func BuildCoordinator(
 		Name:                "architect_long",
 		Description:         "长篇规划师：为连载型、可持续升级的故事生成分层设定与卷弧大纲",
 		Model:               architectModel,
-		SystemPrompt:        bundle.Prompts.ArchitectLong,
+		SystemPrompt:        withChineseOutput(bundle.Prompts.ArchitectLong),
 		Tools:               architectTools,
 		MaxTurns:            20,
 		MaxRetries:          subagentMaxRetries,
@@ -225,18 +234,19 @@ func BuildCoordinator(
 	if style, ok := bundle.Styles[cfg.Style]; ok {
 		writerPrompt += "\n\n" + style
 	}
+	writerPrompt = withChineseOutput(writerPrompt)
 
 	restore := &ctxpack.WriterRestorePack{}
 	restore.Refresh(store)
 
 	writer := subagent.Config{
-	 Name:               "writer",
-	 Description:        "创作者：自主完成一章的构思、写作、自审和提交",
-	 Model:              writerModel,
-	 SystemPrompt:       writerPrompt,
-	 Tools:              writerTools,
-	 MaxTurns:           20,
-	 MaxRetries:         subagentMaxRetries,
+		Name:               "writer",
+		Description:        "创作者：自主完成一章的构思、写作、自审和提交",
+		Model:              writerModel,
+		SystemPrompt:       writerPrompt,
+		Tools:              writerTools,
+		MaxTurns:           20,
+		MaxRetries:         subagentMaxRetries,
 		ThinkingLevel:      resolvedRoleThinking(writerModel, cfg, "writer"),
 		ToolsAreIdempotent: true,
 		StopAfterTools:     []string{"commit_chapter"},
@@ -245,27 +255,27 @@ func BuildCoordinator(
 			return reminder.NewWriterStopGuard(store)
 		},
 		ContextManagerFactory: func(model agentcore.ChatModel) agentcore.ContextManager {
-		 // 每次 subagent(writer) 调用都会重建，从当前 runModel 读取最新模型名。
-		 // /model 切换 writer 后下一章自动用新窗口。
-		 window, _ := cfg.ResolveContextWindow(bootstrap.ModelName(model))
-		 return newContextManager(contextManagerConfig{
-		  Model:            model,
-		  ContextWindow:    window,
-		  ReserveTokens:    bootstrap.CompactReserveTokens(window),
-		  KeepRecentTokens: 6000,
-		  Agent:            "writer",
-		  ToolMicrocompact: &corecontext.ToolResultMicrocompactConfig{
-		   IdleThreshold: 90 * time.Second,
-		  },
-		  ExtraStrategies: []corecontext.Strategy{
-		   ctxpack.NewStoreSummaryCompact(ctxpack.StoreSummaryCompactConfig{
-		    Store:            store,
-		    KeepRecentTokens: 6000,
+			// 每次 subagent(writer) 调用都会重建，从当前 runModel 读取最新模型名。
+			// /model 切换 writer 后下一章自动用新窗口。
+			window, _ := cfg.ResolveContextWindow(bootstrap.ModelName(model))
+			return newContextManager(contextManagerConfig{
+				Model:            model,
+				ContextWindow:    window,
+				ReserveTokens:    bootstrap.CompactReserveTokens(window),
+				KeepRecentTokens: 6000,
+				Agent:            "writer",
+				ToolMicrocompact: &corecontext.ToolResultMicrocompactConfig{
+					IdleThreshold: 90 * time.Second,
+				},
+				ExtraStrategies: []corecontext.Strategy{
+					ctxpack.NewStoreSummaryCompact(ctxpack.StoreSummaryCompactConfig{
+						Store:            store,
+						KeepRecentTokens: 6000,
 					}),
 				},
 				Summary: &corecontext.FullSummaryConfig{
 					PostSummaryHooks:    []corecontext.PostSummaryHook{restore.Hook()},
-					SystemPrompt:        ctxpack.WriterSummarySystemPrompt,
+					SystemPrompt:        withChineseOutput(ctxpack.WriterSummarySystemPrompt),
 					SummaryPrompt:       ctxpack.WriterSummaryPrompt,
 					UpdateSummaryPrompt: ctxpack.WriterUpdateSummaryPrompt,
 					TurnPrefixPrompt:    ctxpack.WriterTurnPrefixPrompt,
@@ -275,13 +285,13 @@ func BuildCoordinator(
 	}
 
 	editor := subagent.Config{
-	Name:               "editor",
-	Description:        "审阅者：阅读原文，从结构和审美两个层面发现问题",
-	Model:              editorModel,
-	SystemPrompt:       bundle.Prompts.Editor,
-	Tools:              editorTools,
-	MaxTurns:           10,
-	MaxRetries:         subagentMaxRetries,
+		Name:               "editor",
+		Description:        "审阅者：阅读原文，从结构和审美两个层面发现问题",
+		Model:              editorModel,
+		SystemPrompt:       withChineseOutput(bundle.Prompts.Editor),
+		Tools:              editorTools,
+		MaxTurns:           10,
+		MaxRetries:         subagentMaxRetries,
 		ThinkingLevel:      resolvedRoleThinking(editorModel, cfg, "editor"),
 		ToolsAreIdempotent: true,
 		OnMessage:          onMsg,
@@ -293,33 +303,33 @@ func BuildCoordinator(
 			return toolName == "save_arc_summary" || toolName == "save_volume_summary"
 		},
 		StopGuardFactory: func(_, task string) agentcore.StopGuard {
-		 return reminder.NewEditorStopGuard(store, task)
+			return reminder.NewEditorStopGuard(store, task)
 		},
 		ContextManagerFactory: func(model agentcore.ChatModel) agentcore.ContextManager {
-		 window, _ := cfg.ResolveContextWindow(bootstrap.ModelName(model))
-		 return newContextManager(contextManagerConfig{
-		  Model:            model,
-		  ContextWindow:    window,
-		  ReserveTokens:    bootstrap.CompactReserveTokens(window),
-		  KeepRecentTokens: 8000,
-		  Agent:            "editor",
-		  ToolMicrocompact: &corecontext.ToolResultMicrocompactConfig{
-		   IdleThreshold: 5 * time.Minute,
-		  },
-		  ExtraStrategies: []corecontext.Strategy{
-		   ctxpack.NewStoreSummaryCompact(ctxpack.StoreSummaryCompactConfig{
-		    Store:            store,
-		    KeepRecentTokens: 8000,
-		   }),
-		  },
-		  Summary: &corecontext.FullSummaryConfig{
-		   PostSummaryHooks:    []corecontext.PostSummaryHook{restore.Hook()},
-		   SystemPrompt:        ctxpack.WriterSummarySystemPrompt,
-		   SummaryPrompt:       ctxpack.WriterSummaryPrompt,
-		   UpdateSummaryPrompt: ctxpack.WriterUpdateSummaryPrompt,
-		   TurnPrefixPrompt:    ctxpack.WriterTurnPrefixPrompt,
-		  },
-		 })
+			window, _ := cfg.ResolveContextWindow(bootstrap.ModelName(model))
+			return newContextManager(contextManagerConfig{
+				Model:            model,
+				ContextWindow:    window,
+				ReserveTokens:    bootstrap.CompactReserveTokens(window),
+				KeepRecentTokens: 8000,
+				Agent:            "editor",
+				ToolMicrocompact: &corecontext.ToolResultMicrocompactConfig{
+					IdleThreshold: 5 * time.Minute,
+				},
+				ExtraStrategies: []corecontext.Strategy{
+					ctxpack.NewStoreSummaryCompact(ctxpack.StoreSummaryCompactConfig{
+						Store:            store,
+						KeepRecentTokens: 8000,
+					}),
+				},
+				Summary: &corecontext.FullSummaryConfig{
+					PostSummaryHooks:    []corecontext.PostSummaryHook{restore.Hook()},
+					SystemPrompt:        withChineseOutput(ctxpack.WriterSummarySystemPrompt),
+					SummaryPrompt:       ctxpack.WriterSummaryPrompt,
+					UpdateSummaryPrompt: ctxpack.WriterUpdateSummaryPrompt,
+					TurnPrefixPrompt:    ctxpack.WriterTurnPrefixPrompt,
+				},
+			})
 		},
 	}
 
@@ -336,7 +346,7 @@ func BuildCoordinator(
 
 	agent := agentcore.NewAgent(
 		agentcore.WithModel(coordinatorModel),
-		agentcore.WithSystemPrompt(bundle.Prompts.Coordinator),
+		agentcore.WithSystemPrompt(withChineseOutput(bundle.Prompts.Coordinator)),
 		agentcore.WithTools(subagentTool, contextTool, tools.NewSaveUserRulesTool(userRulesSvc), tools.NewReopenBookTool(store)),
 		agentcore.WithMaxTurns(100_000),
 		agentcore.WithOnMessage(coordinatorOnMessage),

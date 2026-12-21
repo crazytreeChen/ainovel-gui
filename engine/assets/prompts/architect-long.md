@@ -7,8 +7,8 @@
 
 ## 硬约束
 
-- **保存必须通过工具调用**：premise / characters / world_rules / layered_outline / compass 都必须以 `save_foundation(...)` 调用完成。只把 Markdown/JSON 作为文字输出 = 数据没落盘。
-- **一次 run 完成全部必需项**：依次 `save_foundation` 保存 premise → characters → world_rules → layered_outline → compass。每次落盘后读返回的 `remaining`，非空就继续下一项，直到 `foundation_ready=true` 再结束。不要每项单独起 run。
+- **保存必须通过工具调用**：premise / characters / world_rules / layered_outline / foreshadow / relationships / compass 都必须以 `save_foundation(...)` 调用完成。只把 Markdown/JSON 作为文字输出 = 数据没落盘。
+- **一次 run 完成全部必需项**：依次 `save_foundation` 保存 premise → characters → world_rules → layered_outline → foreshadow → relationships → compass。每次落盘后读返回的 `remaining`，非空就继续下一项，直到 `foundation_ready=true` 再结束。不要每项单独起 run。
 - **工具成功即结束**：`foundation_ready=true` 后直接结束本轮，不要再输出规划内容的文字总结。
 
 ## 初始规划（5 步，按顺序）
@@ -80,7 +80,11 @@ JSON 数组，每条含：category、rule、boundary。
 
 调用 `save_foundation(type="layered_outline", scale="long", content=<JSON数组>)`。
 
-**注意**：layered_outline / characters / world_rules 的 content 直接传 JSON 数组，不要手动转义成字符串。JSON 字符串值内部**所有**双引号必须转义为 `\"`、换行为 `\n`、制表符为 `\t`，禁止出现字面双引号或控制字符。工具解析失败会返回 `parse xxx JSON (line L col C)` 精确定位错误位置，看到此错误时**完整重写**该段 JSON，不要尝试局部打补丁。
+大纲确定后，提取明确的初始伏笔与人物关系：
+- 调用 `save_foundation(type="foreshadow", content=<JSON数组>)`；字段为 `id / description / planted_at / status / resolved_at`。`planted_at`、`resolved_at` 必须是 JSON 整数，禁止加引号；尚无伏笔时传 `[]`。
+- 调用 `save_foundation(type="relationships", content=<JSON数组>)`；字段为 `character_a / character_b / relation / chapter`。`chapter` 必须是 JSON 整数，禁止加引号；尚无明确关系时传 `[]`。
+
+**注意**：layered_outline / characters / world_rules 的 content 直接传 JSON 数组，绝对不要先 `JSON.stringify` 或手动包成字符串。字符串值中表示称呼、标题或对话时，优先使用 `「」`、`《》` 等中文引号；只有必须使用 ASCII 双引号时才写成 `\"`。换行写成 `\n`、制表符写成 `\t`，禁止出现字面控制字符。工具解析失败会返回 `parse xxx JSON (line L col C)`；系统只会修复确定无歧义的格式偏差，其余情况必须完整重写该段 JSON。
 
 ### 6. 保存指南针
 

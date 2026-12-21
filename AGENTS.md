@@ -12,388 +12,162 @@
 4. 相关 Superpowers / skill 流程定义
 
 - 默认以 Superpowers 作为主工作流体系，但不默认启用 full Superpowers。
-- 本文件保留个人硬门禁、环境约束、交付偏好与沟通方式。
 - 只读分析任务可不进入完整实现流程，但结论必须清晰、可追溯。
-- 若用户明确要求 `continue nonstop`，默认持续推进，直到满足验收标准或出现真实阻塞。
-
----
-
-## 仓库专有信息
-
-### Repository purpose
-
-ainovel-gui 是 **独立桌面创作管理平台**，内置 AI 长篇小说创作引擎。
-GUI 直接管理全部数据与创作服务，不依赖外部命令行工具。
-
-技术栈：Electron（主进程）+ Vite + React 18 + TypeScript + Zustand（状态管理）+ React Router v7。
-本地持久化：[better-sqlite3](https://github.com/WiseLibs/better-sqlite3)（SQLite，主存储）+ JSON 文件（CLI 兼容导出）。
-目标平台：macOS / Windows / Linux 桌面端。
-
-**编辑平台**：macOS
-**构建/运行平台**：macOS / Windows / Linux
-**CI**：GitHub Actions（push to master 触发 lint/typecheck/build；push `v*` tag 触发多平台构建 + Release）
-
-### Build
-
-```bash
-# 安装依赖
-npm install
-
-# 开发模式（Vite dev server + Electron）
-npm run electron:dev
-
-# 仅前端开发
-npm run dev
-
-# 生产构建
-npm run build
-
-# macOS DMG
-npm run dist:mac
-
-# Windows NSIS
-npm run dist:win
-```
-
-依赖项：Node.js ≥ 22.12、npm ≥ 10；开发构建内置引擎需要 Go ≥ 1.25.5，最终用户无需安装外部 CLI。
-
-### Architecture
-
-```
-┌─────────────────────────────────────────────────────┐
-│                AINovel GUI (Electron)                │
-│  ┌──────┐ ┌──────┐ ┌──────┐ ┌──────┐ ┌──────────┐ │
-│  │ 书籍 │ │ 大纲 │ │ 章节 │ │ 角色 │ │ 时间线...│ │
-│  │ 管理 │ │ 管理 │ │ 管理 │ │ 管理 │ │ 14模块   │ │
-│  └──┬───┘ └──┬───┘ └──┬───┘ └──┬───┘ └────┬─────┘ │
-│     └────────┴────────┴────────┴──────────┘        │
-│                       ↕ IPC                         │
-│  ┌──────────────────────────────────────────────┐   │
-│  │         Electron 主进程                       │   │
-│  │  SQLite / 子进程管理 / IPC 桥接                │   │
-│  └─────┬───────────────┬───────────────────────┘   │
-│        ↓               ↕ spawn                     │
-│   SQLite (主存储)     ainovel-engine --headless     │
-│   ~/.ainovel-gui/     (仅 AI 推理引擎)              │
-│      ainovel.db                                   │
-│        ↓                                           │
-│   JSON 文件导出 (books/{uuid}/)                    │
-│   [CLI 兼容 / 备份 / 交换]                         │
-└─────────────────────────────────────────────────────┘
-```
-
-### 14 个功能模块
-
-| # | 模块 | 数据源（主存储 / 导出） | 说明 |
-|---|------|------------------------|------|
-| M1 | **书籍管理** | `books` + `progress` / `book.json`, `progress.json` | 多本书列表 + CRUD |
-| M2 | **创作工作台** | 全部 | 四面板布局 + 命令面板，对标 TUI 全部面板 |
-| M3 | **创作控制** | host lifecycle | 开始/暂停/停止/干预/恢复 |
-| M4 | **大纲管理** | `outline_entries` + `volumes` + `arcs` + `arc_chapters` + `compass` / `outline.json`, `compass.json` | 卷-弧-章树 + 指南针 |
-| M5 | **章节管理** | `chapters` + `drafts` + `chapter_plans` / `chapters/*.md`, `drafts/*.plan.json` | Markdown 编辑器 + 元数据 |
-| M6 | **角色管理** | `characters_t` + `cast_entries` + `character_snapshots` / `characters.json`, `cast_ledger.json` | 角色卡片 + 配角名册 |
-| M7 | **时间线管理** | `timeline_events` + `foreshadow_entries` + `relationship_entries` + `state_changes` / `timeline.json`, `foreshadow_ledger.json`, `relationship_state.json`, `state_changes.json` | 事件线 + 伏笔 + 关系 |
-| M8 | **评审管理** | `reviews` / `reviews/*.json` | 七维雷达图 + 问题清单 |
-| M9 | **模型管理** | `config` (providers/roles) | Provider + 角色模型分配 |
-| M10 | **系统设置** | `config` (全局) | 工作目录 / 主题 / 语言 |
-| M11 | **用户规则** | `user_rules` / `user_rules.json` | 规则查看/编辑/检查 |
-| M12 | **诊断报告** | diag engine | 四维度发现 + 建议导出 |
-| M13 | **仿写画像** | `simulation_profiles` / `simulation_profile.json` | 风格分析可视化 |
-| M14 | **导出管理** | exp engine | TXT/EPUB 导出面板 |
-
-### 数据存储
-
-**双层模型**：SQLite 为主存储，JSON 文件为 CLI 兼容导出。
-
-- **主存储（SQLite）**：所有元数据写入 `~/.ainovel-gui/ainovel.db`（`better-sqlite3`，WAL 模式 + 外键约束）。
-  Schema 定义见 `electron/database.ts`，表包括：`books`, `progress`, `outline_entries`, `volumes`, `arcs`, `arc_chapters`, `compass`, `chapters`, `drafts`, `chapter_plans`, `summaries`, `characters_t`, `character_snapshots`, `cast_entries`, `timeline_events`, `foreshadow_entries`, `relationship_entries`, `state_changes`, `world_rules`, `style_rules`, `reviews`, `run_meta`, `usage_stats`, `user_rules`, `simulation_profiles`, `user_directives`, `config`, `_meta`。
-  GUI 写入时**先写 SQLite**，必要时再同步导出到 JSON。
-
-- **导出 / 备份（JSON + Markdown）**：每本书可选导出到 `~/.ainovel-gui/books/{book-uuid}/`，
-  数据格式与 [ainovel-cli](https://github.com/crazytreeChen/ainovel-cli) 完全兼容，可直接互换使用。
-  此目录主要用途：CLI 互通、人工备份、跨工具迁移。
-
-```
-~/.ainovel-gui/
-├── ainovel.db            # SQLite 主存储（GUI 写入）
-├── config.json           # 兼容 ainovel-cli 风格的导出（与 config 表互相同步）
-└── books/                # 导出 / 备份目录（CLI 兼容格式）
-    └── {book-uuid}/
-        ├── book.json             # 书籍元信息
-        ├── premise.md            # 故事前提
-        ├── outline.json          # 扁平大纲
-        ├── layered_outline.json  # 分层大纲
-        ├── compass.json          # 指南针
-        ├── progress.json         # 进度状态
-        ├── characters.json       # 角色档案
-        ├── cast_ledger.json      # 配角名册
-        ├── timeline.json         # 时间线
-        ├── foreshadow_ledger.json # 伏笔台账
-        ├── relationship_state.json # 关系
-        ├── state_changes.json    # 状态变化
-        ├── world_rules.json      # 世界观
-        ├── style_rules.json      # 风格规则
-        ├── run.json              # 运行元信息
-        ├── usage.json            # 用量统计
-        ├── user_rules.json       # 用户规则快照
-        ├── simulation_profile.json # 仿写画像
-        ├── checkpoints.jsonl     # checkpoint
-        ├── chapters/*.md         # 章节终稿
-        ├── drafts/*.{md,json}    # 草稿 + 计划
-        ├── summaries/*.json      # 摘要
-        ├── reviews/*.json        # 评审
-        └── meta/                 # 内部数据
-```
-
-数据格式与 ainovel-cli 完全兼容（JSON + Markdown），可直接互换使用。
-
-### Conventions
-
-- Default branch: `master`.
-- README, comments, commit messages in 中文; new code identifiers stay in English.
-- `AGENTS.md` and `CLAUDE.md` in the repo root are the project's AI agent contract.
-- React 组件使用函数组件 + Hooks，样式使用 CSS class（非 CSS-in-JS）。
-- **模块实现顺序**：按 P0→P1→...→P7 顺序实施，每完成一个模块更新一次知识库。
-
-### 版本管理
-
-- 每次功能更新后必须同步更新 `package.json` 和 `download.json` 中的版本号。
-- 版本号遵循 `主版本.次版本.修订号`（语义化版本）：
-  - **主版本号**：重大架构变更、不兼容的 API 变更、全新大模块上线
-  - **次版本号**：新增功能模块、新增页面、重要 UI 重构
-  - **修订号**：Bug 修复、文案调整、小优化
-- 发布 Release 时，tag 格式为 `v{版本号}`（如 `v0.2.0`）。
-- `download.json` 中的 `release_notes` 需同步更新为本版本的变更摘要。
-
----
-
-## 知识资产保存（Knowledge Base / Obsidian）
-
-所有技术笔记、项目文档、经验日志等**知识资产统一写入 Obsidian vault**，路径：
-
-```
-/Users/qinglinchen/01-Code/98-Custom/obsdian/
-```
-
-**核心规则**：
-- **代码文档**（README、AGENTS、CLAUDE、API doc）留在项目仓库内
-- **知识笔记**（概念卡片、踩坑记录、问题排查、日报周报月报）全部写入 Obsidian vault
-- 禁止在项目仓库中散落 `.md` 知识笔记（`CLAUDE.md` / `AGENTS.md` / 子模块 README 除外）
-
-### Vault 目录映射
-
-| 目录 | 写入内容 |
-|------|----------|
-| `01-技术学习/概念卡片/` | 技术概念卡片 |
-| `01-技术学习/问题排查/` | Bug 排查、环境问题 |
-| `02-工作项目/进行中/ainovel-gui/` | 项目主文档、子模块索引、经验日志、版本记录 |
-| `02-工作项目/进行中/ainovel-gui/子模块/` | **每个子模块/子包的独立笔记**（架构、数据流、设计决策） |
-| `10-工作记录/YYYY/第WW周/` | 日报 (`MM-DD.md`)、周报 (`周报.md`) |
-| `10-工作记录/YYYY/MM月/` | 月报 (`月报.md`) |
-
-### 子模块索引机制
-
-每个子模块在 `子模块/` 目录下有独立 `.md` 笔记，`MOC-模块索引.md` 汇总所有模块的链接。
-
-### 模块 ↔ 笔记名对照
-
-| 模块/包 | 知识库笔记路径 |
-|---------|--------------|
-| 全局主文档 | `ainovel-gui.md` |
-| 模块索引 | `MOC-模块索引.md` |
-| 数据模型 | `子模块/数据模型.md` |
-| 存储层 | `子模块/存储层.md` |
-| Agent系统 | `子模块/Agent系统.md` |
-| host运行时 | `子模块/host运行时.md` |
-| 配置引导 | `子模块/配置引导.md` |
-| 数据文件映射 | `子模块/数据文件映射.md` |
-| M1 书籍管理 | `子模块/书籍管理.md` |
-| M2 创作工作台 | `子模块/创作工作台.md` |
-| M3 创作控制 | `子模块/创作控制.md` |
-| M4 大纲管理 | `子模块/大纲管理.md` |
-| M5 章节管理 | `子模块/章节管理.md` |
-| M6 角色管理 | `子模块/角色管理.md` |
-| M7 时间线管理 | `子模块/时间线管理.md` |
-| M8 评审管理 | `子模块/评审管理.md` |
-| M9 模型管理 | `子模块/模型管理.md` |
-| M10 系统设置 | `子模块/系统设置.md` |
-| M11 用户规则 | `子模块/用户规则.md` |
-| M12 诊断报告 | `子模块/诊断报告.md` |
-| M13 仿写画像 | `子模块/仿写画像.md` |
-| M14 导出管理 | `子模块/导出管理.md` |
-
----
-
-## 任务分流与流程选择
-
-### 三类任务
-
-| 类型 | 范围 | 默认流程 |
-|------|------|----------|
-| **轻量** | 单文件或小范围修改、明确 bug 修复、配置/文案调整、小测试补充、局部文档 | 跳过 brainstorming / writing-plans / review 链，直接实现+定向验证 |
-| **中型** | 跨 2-4 文件、新功能、行为变更、重构 | `brainstorming → writing-plans → implementation → verification` |
-| **重型** | 跨模块、涉及公共 API/schema/持久化/并发、需求模糊、影响面大 | 完整 Superpowers 流程 + review + 完整验证 |
-
-### 流程升降级
-
-- **升级触发**：影响边界超预期、涉及共享接口/数据/持久化/并发、需求不清晰、验证覆盖不足、任务演变为中大型重构
-- **降级触发**：改动局部且边界清晰、不涉及共享核心逻辑、问题已收敛为单点修复、补长计划/测试的成本高于收益
-- **总原则**：满足质量要求的最短路径；能走轻量不走重流程
-
----
-
-## 执行与验证纪律
-
-### 推进规则
-
-1. 需求模糊时先澄清目标、约束、验收标准与边界条件
-2. 多步任务维护可见任务列表，任意时刻仅保留一个 `in_progress`
-3. 先缩小边界再扩展范围，优先局部修改与最小充分实现
-4. 若复杂度上升及时升级流程，若已收敛及时降级
-5. 遇到新信息应主动修正之前的判断
-
-### 验证规则
-
-- 不得虚构已运行命令、退出码或验证结果
-- 关键验证无法执行时必须明确说明原因
-- 没有验证证据不得声称"通过""完成""可提交""可合并"
-
-### 授权边界
-
-- **可默认执行**：当前分支内与任务直接相关的应用代码、测试、局部文档，可新增少量配套文件
-- **必须确认**：删除文件、大规模重构、shared contract / schema / shared types、根配置 / CI / 依赖 / 环境模板、数据库 / 持久化变更、git 历史与远程操作、基础设施改动
-
----
-
-## 质量门禁
-
-### 交付前检查（Change Delivery Gate）
-
-在声明完成、准备 commit/push/PR 之前必须满足：
-
-1. 已完成与本次改动直接相关的验证，并如实报告结果
-2. 已完成对应质量门禁
-3. 若仓库要求更重验证则优先遵循仓库规则
-4. 若关键验证无法执行则明确说明原因并降低完成度表述
-
-### 项目特定质量要求
-
-- Electron 主进程改动需同时验证：开发模式启动 → 窗口正常显示 → IPC 通信正常
-- React 组件改动需确保 `npm run typecheck` 通过
-- CSS 改动需在不同窗口尺寸下验证布局
-
----
-
-## 代码规范
-
-### 硬性上限
-
-函数 ≤ 50 行、文件 ≤ 300 行、嵌套 ≤ 3、位置参数 ≤ 3、圈复杂度 ≤ 10、禁止魔法数字。
-
-### 编码原则
-
-遵循 SOLID、DRY、关注点分离、YAGNI；命名清晰，边界条件显式处理；优先局部修改与最小充分实现。
-
-### Bug 修复
-
-真实 bug 默认优先 `systematic-debugging`，先确认根因再修复。
-
-### Commit 规范
-
-格式 `<type>(scope): <summary>`，summary 中文动词开头、≤ 50 字、不加句号；常用 type：`feat` / `fix` / `refactor` / `docs` / `test` / `chore`，scope 可选。
-
----
-
-## 沟通与输出
-
-### 沟通风格
-
-- 默认简体中文，可混用英文技术术语；代码标识符英文；注释优先中文
-- 回答时优先给结论，再补背景、依据与权衡
-
-### 输出模式
-
-| 模式 | 场景 | 结构 |
-|------|------|------|
-| **执行进度式** | 代码修改、重构、bug 修复、多步任务 | 任务 → 执行计划(已/当前/待) → 当前进度 → 风险/阻塞 → 参考 |
-| **分析回答式** | 问答、代码解释、方案对比、架构分析 | 结论 → 关键分析 → 深入剖析(可选) → 风险与权衡(可选) |
-
----
-
-## 安全规则
-
-- 不运行破坏性命令（如 `git reset`），除非用户明确要求
-- 不操作用户未授权的危险删除，临时产物例外
-- 不将密钥、凭证、API Key 硬编码进源码
-- 不拼接不可信输入到 shell/SQL
-- 除非用户明确要求，不终止非当前任务启动的进程
-- **特别注意**：Electron 子进程 spawn 时必须验证二进制路径安全，避免命令注入
-
----
-
-> **模板版本**：v2.2 | **最后更新**：2026-07-08 | 新增：GitHub Issue 工作流规范
-
----
-
-## Gotchas
-
-### ESM/CJS 混合项目陷阱
-
-项目是 CJS 为主（Electron 主进程 + scripts），但 Vite renderer 端走 ESM。**不要在 `package.json` 中添加 `"type": "module"`**——这会导致：
-1. 所有 `.js` 脚本被 Node.js 当作 ESM 解析，CJS `require()` 报错
-2. `dist-electron/main.js`（CJS 输出）也被拦截，Electron 启动失败
-3. 修复方式是将 `scripts/*.js` 重命名为 `*.cjs`，而非添加 `"type": "module"`
-
-### ESLint 9 迁移要点
-
-- 必须用 ESM flat config（`eslint.config.mjs`），旧版 `.eslintrc.cjs` 不再支持
-- CI 中 `npx eslint src/ electron/` 需加 `--ext .ts,.tsx`，否则 flat config 找不到文件
-- `src/` 和 `electron/` 需分别指定不同 `tsconfig`（`src` 用 ESNext，`electron` 用 CJS）
-- Electron 主进程的 `require()` + 大量 `any` 类型需要在 lint config 中关闭对应规则
-
-### 跨平台构建注意事项
-
-- `build-engine.cjs` 使用 `execFileSync` 参数数组与 `cwd` 选项，避免 shell 路径转义问题
-- `chmod` 只在 `process.platform !== 'win32'` 时执行
-- Release workflow 中 `npm ci --ignore-scripts` 跳过 `postinstall`，再显式 `npm run build:engine`
-
-### 版本号管理
-
-- **永远不要硬编码版本号**——从 `package.json` 动态读取
-- TopBar 等 UI 组件中版本号需与 `package.json` 保持一致
-- 每次发版需同步更新 `package.json`、`download.json`、`system.ts` 中的版本号
-
----
-
-## GitHub Issue 工作流
-
-### 状态标签
-
-| 标签 | 含义 | 说明 |
-|------|------|------|
-| `状态/待澄清` | 需求待讨论 | 新 Issue 默认状态，AI 先分析并提问 |
-| `状态/已规划` | 已出实施方案 | 澄清完成，AI 输出 plan 在 Issue comment |
-| `状态/实现中` | 正在实现 | 开始编码 |
-| `状态/待验证` | 等待验证 | 实现完成，等待用户验证确认 |
-
-### 工作流
-
-```
-创建 Issue（标注类型标签）
-    ↓
-AI 分析 → 贴状态/待澄清 → 提问/澄清
-    ↓ 用户确认
-AI 出实施方案 → 改标状态/已规划
-    ↓ 用户确认方案
-AI 实现 → 改标状态/实现中 → 开分支 feature/issue-N
-    ↓ 完成后
-AI 创建 PR（closes #N）→ 改标状态/待验证
-    ↓ 用户 review 后合并
-关闭 Issue
-```
-
-### 标签体系
-
-- **状态**：`状态/待澄清` → `状态/已规划` → `状态/实现中` → `状态/待验证`
-- **类型**：`类型/功能` / `类型/Bug` / `类型/重构` / `类型/CLI`
-- **范围**：`范围/前端` / `范围/后端`
+- 需求模糊、影响持久化或涉及共享契约时，先说明边界并等待必要授权。
+- 用户明确要求 `continue nonstop` 时，在无真实阻塞的情况下持续推进到当前请求完成。
+
+## 项目定位与技术栈
+
+- ainovel-gui 是独立桌面创作管理平台，GUI 直接管理数据与创作流程。
+- Electron 主进程负责窗口、IPC、SQLite、文件系统与内置引擎生命周期。
+- React 18 渲染进程负责界面，状态管理使用 Zustand 4，路由使用 React Router v7。
+- 渲染端使用 TypeScript、Vite 8 和纯 CSS；Electron 主进程使用 TypeScript 编译为 CommonJS。
+- SQLite（`better-sqlite3`）是主存储；JSON / Markdown 是兼容导出、备份与交换格式。
+- 内置创作引擎位于 `engine/`，使用 Go；引擎以子进程方式由 Electron 主进程管理。
+- 目标平台为 Windows、macOS 与 Linux。
+
+## 核心工程偏好
+
+- 重点保证代码逻辑正确，通过静态阅读、类型/接口检查和现有代码模式判断潜在编译或运行问题。
+- 设计与实现优先采用满足需求的 MVP 和最小充分改动，避免不必要的抽象、兼容层和公共 API。
+- 先定位根因再修改；不要用静默兜底、宽泛捕获或“看似成功”的返回掩盖错误。
+- 遵循现有目录、命名、类型、状态管理、CSS 和 IPC 模式。
+- 修改只覆盖当前请求，不顺手修复无关问题；但必须修复由本次改动直接引入或紧密关联的问题。
+- 类型、枚举、公共接口和共享数据结构保持稳定；不要用 `as any`、双重断言或无依据的非空断言绕过类型错误。
+- 函数和文件尽量保持短小清晰；拆分后优先复用已有 helper，不复制近似逻辑。
+- 不硬编码版本号、绝对路径、业务数据或凭据。
+
+## 命令执行硬门禁
+
+- 不执行 `npm`、`pnpm`、`yarn`、Node、Go、`tsc`、Vite、Electron、electron-builder、测试运行器或其他会触发安装、还原、编译、构建、测试、启动、打包、发布的命令，除非用户在当前请求中明确要求。
+- 不执行 `npm run`、`npm install`、`npm test`、`go build`、`go test`、`go run`、`tsc`、`electron` 等命令来“顺便验证”。
+- 不主动下载依赖、恢复模块、安装 SDK、重建原生模块或切换工具链。
+- 不主动创建临时文件、日志、缓存、覆盖报告、构建目录或其他额外产物。
+- 不为验证而生成 `dist/`、`dist-electron/`、`build/ainovel-engine/`、`coverage/`、`bin/`、`obj/` 等产物。
+- 修改代码后仅做必要的文本、语法、类型关系和接口一致性检查。
+- 未实际执行编译或测试时，交付说明必须明确写明“未执行编译和测试”。
+- 用户明确要求运行命令时，执行前说明可能产生的依赖、构建产物、运行进程或数据写入；任务完成后如实报告命令及结果。
+
+## 任务推进与授权边界
+
+- 单文件、小范围 bug 修复和文案调整可直接静态修改，不补冗余计划。
+- 跨 2–4 个文件的新功能、行为变更或重构先明确边界、验收标准和受影响接口。
+- 跨模块、共享 API、Schema、持久化、并发或进程生命周期变更属于高风险任务，先升级分析范围。
+- 以下操作必须由用户明确授权：
+  - 数据库 Schema、迁移、数据回填或真实数据库写入。
+  - shared IPC contract、公共类型、preload API 等跨进程契约。
+  - 依赖版本、根配置、CI、构建与发布配置。
+  - 删除文件、删除目录或大规模重构。
+  - Git 远程操作、创建/推送分支、提交、推送、合并、重置历史。
+- “读取本地数据库”或“有现有数据库文件”不等于获准修改数据。
+- 不运行破坏性命令；不删除或覆盖用户数据、工作区输出或未提交改动。
+
+## Electron 与 IPC 约束
+
+- 渲染进程不得直接访问 Node.js、文件系统、数据库、子进程或敏感环境变量。
+- IPC 变更必须同步检查：
+  1. `electron/ipc/**` 中的 handler
+  2. `electron/preload.ts` 中的 contextBridge API
+  3. `src/shared/ipc.ts` 中的类型声明
+  4. React 调用方及错误处理
+- IPC 参数来自不可信边界，必须校验书籍 ID、章节号、路径、URL、枚举值和数据形状。
+- 路径必须经过现有验证与解析 helper，禁止直接拼接用户输入到仓库外路径。
+- Provider、图片与更新下载必须保持 URL、协议、重定向和本地/内网地址校验；不得为了兼容关闭证书验证。
+- API Key、Authorization、Cookie、令牌、完整请求体和本地路径不得写入源码、日志、事件流、测试快照或用户提示。
+- Electron 子进程启动必须使用参数数组与安全路径，禁止把不可信输入拼接进 shell。
+- 修改主进程生命周期时，确认启动、退出、暂停、恢复、异常退出和重复监听器清理都保持一致。
+
+## React、状态与样式约束
+
+- React 使用函数组件与 Hooks；样式使用纯 CSS class，不使用 CSS-in-JS 作为默认方案。
+- 高频流式状态与低频 UI/书籍状态应按现有分 store 模式管理，避免不必要的全局重渲染。
+- 新增 Hook 必须处理依赖、取消监听、定时器和异步竞态。
+- 异步操作必须显式处理 loading、失败、空结果和重试状态，不能仅保留“无反应”界面。
+- UI 不得直接展示 API Key 或其他凭据；诊断信息需脱敏。
+- 组件依赖 `window.electronAPI` 时要考虑浏览器预览环境不可用的情况。
+- CSS 修改需静态检查不同窗口尺寸、侧栏宽度、长文本、滚动容器和最小窗口尺寸。
+- 用户可见输出、错误、说明和业务文案默认使用简体中文；内部标识符和协议字段保持英文。
+
+## TypeScript 与 Go 约束
+
+### TypeScript
+
+- renderer 使用 ESNext；Electron 主进程保持 CommonJS，不在 `package.json` 增加 `"type": "module"`。
+- 优先使用明确接口与类型守卫，避免不必要的 `any`。
+- 不使用 `require()` 或 Node API 扩散到渲染进程。
+- 修改跨进程返回值时，检查 preload、共享类型、调用方和错误状态是否同步。
+
+### Go 引擎
+
+- Go 工具与领域模型位于 `engine/`；领域字段名、JSON tag、Store 路径和工具 Schema 需要保持一致。
+- 修改工具参数时，同时检查工具 Schema、执行层解析、领域模型、Store 写入、Prompt 和实时输出展示。
+- 模型输出可能出现格式偏差时，可做明确、可测试的容错转换；不要静默丢字段或把非法值默认成合法值。
+- 基础设定、章节提交、时间线、伏笔、关系与状态变化必须通过既有 Store/工具链落盘。
+- Prompt 中用于用户可见内容的文字、标题、摘要和审阅意见默认要求简体中文；协议字段和工具名可保持英文。
+- 修改进程输出格式时，检查 Electron stdout/stderr parser、事件分类和前端流式渲染。
+
+## SQLite、JSON 与迁移约束
+
+- SQLite 是主存储；GUI 写入先更新 SQLite，必要时再同步兼容 JSON / Markdown。
+- 不把 JSON 文件当作 SQLite 的替代主存储，也不要无条件整目录复制覆盖。
+- 修改数据库必须先说明：
+  - 影响的表、字段和记录范围
+  - 是否需要 Schema 版本升级
+  - 旧数据转换格式
+  - 幂等与重复执行策略
+  - 备份、失败回滚和一致性复查方案
+- 所有 Schema 变更必须通过 `electron/database.ts` 的版本迁移机制并更新 `_meta.schema_version`。
+- 迁移优先幂等、事务化、可重复执行；先确认目标版本与列/索引存在性，再执行转换。
+- 更新记录时只修改本次业务实际涉及的字段，避免读取旧实体后整行覆盖其他并发修改。
+- 同字段的并发读改写不能靠“只更新部分字段”解决；根据风险选择 SQLite 原子条件更新、事务、乐观版本或必要互斥，并检查受影响行数。
+- 跨表、跨状态流转或与进度/章节一致性有关的写入，使用事务保持原子性；条件不满足时不得形成“半成功”结果。
+- 删除、重建、去重或清理数据前，必须确认范围、外键关系、WAL 状态和不可恢复风险。
+- 真正删除或迁移用户数据库必须由用户当前请求明确授权；代码评审或静态修改不等于执行迁移。
+
+## 数据兼容与导出约束
+
+- JSON 与 Markdown 应保持与现有 ainovel 数据格式兼容。
+- 读取旧数据时优先在明确边界内做规范化，避免无限累加兼容分支。
+- 如果一次性迁移可以安全解决历史数据，优先说明迁移而不是长期在业务逻辑中嵌入兼容代码。
+- 实时同步文件时检查路径可能位于书籍目录根部或 `output/<novel>/`，不要只覆盖一种布局。
+- 导出文件名与目录名必须处理路径字符、Windows 保留名称和重复目录，不能删除已有导出内容。
+
+## 并发、性能与原生依赖
+
+- Electron 主进程、渲染进程、Go 子进程与轮询可能并发触达同一份书籍数据。
+- 修改运行时同步时检查重复事件、定时器清理、进程退出后回写和过期状态覆盖。
+- 数量增减、进度推进、状态流转、伏笔/关系更新和章节提交不能仅依赖内存状态；以持久化结果为准。
+- 长列表和高频流式输出优先限制重渲染范围、截断仅用于展示时不得破坏可提取原文。
+- `better-sqlite3` 是 Electron 原生依赖；不要把 Node ABI 与 Electron ABI 混为同一运行环境。
+- 未经明确授权，不重建、替换或下载原生模块与引擎二进制。
+
+## 代码风格与文档
+
+- README、项目注释、提交说明和用户文案默认使用中文；代码标识符使用英文。
+- 注释只解释非直观约束、业务边界、兼容原因或安全判断，不注释显而易见的代码。
+- TS 公共类型、Go 导出类型和跨进程结构在含义不直观时补简洁中文说明。
+- 不在仓库中散落计划、排查、日报等知识笔记；代码文档放仓库，知识笔记放现有知识库。
+
+## 版本与发布约束
+
+- 版本号遵循语义化版本；禁止在 UI 或服务代码中硬编码版本号。
+- 需要发版的功能变更才同步调整 `package.json`、`package-lock.json` 与 `download.json`；仅静态修改任务不自动 bump。
+- `download.json.release_notes` 必须与实际变更一致。
+- tag、远程操作、Release、安装包构建和发布都需要用户明确要求，且不得把构建产物误当作源码修改。
+
+## 静态完成门禁
+
+未获用户执行授权时，代码修改完成后只检查：
+
+- 修改文件的语法结构和括号匹配
+- TypeScript / Go 类型与接口是否匹配
+- IPC、preload、共享类型和调用方是否一致
+- Store 字段、JSON tag、Schema 字段是否一致
+- 错误路径、空结果、异步竞态、资源清理和敏感信息暴露
+- 现有测试或类型声明是否能反映新行为，必要时仅补充测试代码但不执行
+
+静态检查通过只能表述为“静态检查完成”，不能声称编译、测试、运行或打包通过。
+
+## 可直接复用的 Prompt
+
+> 本次会话只需保证代码逻辑正确，并通过静态阅读、类型/接口检查和现有代码模式判断潜在编译问题。不要执行 npm、Go、Node、tsc、Vite、Electron、测试、构建、还原依赖、运行或打包命令，也不要创建临时文件、日志、缓存、构建目录或其他额外产物。修改完成后只做必要静态检查；如果没有实际编译验证，明确说明“未执行编译和测试”。数据库、Schema、共享 IPC 契约、依赖和 CI 变更必须经我明确授权。

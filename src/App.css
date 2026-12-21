@@ -149,6 +149,19 @@ html, body, #root {
   flex: 6; overflow-y: auto;
   min-height: 100px; padding: 8px;
 }
+.stream-blocks {
+  font-size: 13px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.stream-blocks > div + div,
+.stream-markdown + .stream-markdown { margin-top: 8px; }
+.stream-thinking { color: var(--color-dim); font-size: 12px; }
+.stream-markdown > :first-child { margin-top: 0; }
+.stream-markdown > :last-child { margin-bottom: 0; }
+.stream-markdown :is(p, li) { white-space: pre-wrap; }
+.stream-markdown pre { overflow-x: auto; }
+.stream-markdown table { display: block; overflow-x: auto; }
 
 /* ── 顶栏 ── */
 .top-bar-inner {

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { createStreamParser } from '../../electron/runtime-stream'
 
 describe('createStreamParser', () => {
@@ -27,5 +27,26 @@ describe('createStreamParser', () => {
     parser.flush()
 
     expect(chunks).toEqual([{ type: 'content', text: '小说正文' }])
+  })
+
+  it('preserves Markdown and tool boundaries across timed flushes', () => {
+    vi.useFakeTimers()
+    try {
+      const chunks: { type: string; text: string }[] = []
+      const parser = createStreamParser((chunk) => chunks.push(chunk))
+
+      parser.push('## 规划\n\n- **第一项**\n')
+      vi.advanceTimersByTime(500)
+      parser.push('  - 子项\n[C]\n\n✻ 设定\n')
+      vi.advanceTimersByTime(500)
+      parser.push('content: [\n  {"id":"F01"}\n]')
+      parser.flush()
+
+      expect(chunks.map(({ text }) => text).join('')).toBe(
+        '## 规划\n\n- **第一项**\n  - 子项\n\n\n✻ 设定\ncontent: [\n  {"id":"F01"}\n]',
+      )
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

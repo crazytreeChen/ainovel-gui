@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/voocel/agentcore"
 	"github.com/crazytreeChen/ainovel-engine/internal/domain"
 	"github.com/crazytreeChen/ainovel-engine/internal/store"
+	"github.com/voocel/agentcore"
 )
 
 // FoundationResult 是 Foundation 反推的结构化产物。
@@ -178,7 +178,16 @@ func PersistFoundation(ctx context.Context, st *store.Store, scale domain.Planni
 		return fmt.Errorf("checkpoint layered outline: %w", err)
 	}
 
-	// 5. compass（续写方向锚点）：让 layeredBookComplete 据 open_threads 判定，
+	// 5. 初始化规划阶段的伏笔与关系台账。导入分析器后续会逐章补充，
+	// 这里只需明确“已检查且为空”，避免新建规划流程误判缺项。
+	if err := st.World.SaveForeshadowLedger([]domain.ForeshadowEntry{}); err != nil {
+		return fmt.Errorf("init foreshadow ledger: %w", err)
+	}
+	if err := st.World.SaveRelationships([]domain.RelationshipEntry{}); err != nil {
+		return fmt.Errorf("init relationships: %w", err)
+	}
+
+	// 6. compass（续写方向锚点）：让 layeredBookComplete 据 open_threads 判定，
 	//    避免导入即被判完结；也给续写时的方向/篇幅一个基准。
 	if err := st.Outline.SaveCompass(*fr.Compass); err != nil {
 		return fmt.Errorf("save compass: %w", err)
@@ -187,7 +196,7 @@ func PersistFoundation(ctx context.Context, st *store.Store, scale domain.Planni
 		return fmt.Errorf("checkpoint compass: %w", err)
 	}
 
-	// 6. foundation 完整 → 推进到 writing 阶段（与 save_foundation 末尾逻辑一致）
+	// 7. foundation 完整 → 推进到 writing 阶段（与 save_foundation 末尾逻辑一致）
 	if len(st.FoundationMissing()) == 0 {
 		if p, _ := st.Progress.Load(); p != nil &&
 			p.Phase != domain.PhaseWriting && p.Phase != domain.PhaseComplete {

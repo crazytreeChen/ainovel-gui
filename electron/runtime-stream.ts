@@ -15,8 +15,7 @@ export function createStreamParser(emit: (chunk: StreamChunk) => void) {
   let timer: ReturnType<typeof setTimeout> | null = null
 
   const flush = () => {
-    const text = textBuffer.trim()
-    if (text) emit({ type: mode, text })
+    if (textBuffer) emit({ type: mode, text: textBuffer })
     textBuffer = ''
   }
 

@@ -108,6 +108,11 @@ func (s *WorldStore) LoadForeshadowLedger() ([]domain.ForeshadowEntry, error) {
 	return entries, nil
 }
 
+func (s *WorldStore) HasForeshadowLedger() bool {
+	_, err := s.io.ReadFile("foreshadow_ledger.json")
+	return err == nil
+}
+
 // UpdateForeshadow 批量应用伏笔增量操作。
 func (s *WorldStore) UpdateForeshadow(chapter int, updates []domain.ForeshadowUpdate) error {
 	return s.io.WithWriteLock(func() error {
@@ -198,6 +203,11 @@ func (s *WorldStore) LoadRelationships() ([]domain.RelationshipEntry, error) {
 		return nil, err
 	}
 	return entries, nil
+}
+
+func (s *WorldStore) HasRelationships() bool {
+	_, err := s.io.ReadFile("relationship_state.json")
+	return err == nil
 }
 
 // UpdateRelationships 合并关系变化。

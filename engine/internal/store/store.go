@@ -115,6 +115,16 @@ func (s *Store) FoundationMissing() []string {
 	if r, _ := s.World.LoadWorldRules(); len(r) == 0 {
 		missing = append(missing, "world_rules")
 	}
+	progress, _ := s.Progress.Load()
+	needsPlanningLedgers := progress == nil || progress.LatestCompleted() == 0
+	if needsPlanningLedgers {
+		if !s.World.HasForeshadowLedger() {
+			missing = append(missing, "foreshadow")
+		}
+		if !s.World.HasRelationships() {
+			missing = append(missing, "relationships")
+		}
+	}
 	if layered, _ := s.Outline.LoadLayeredOutline(); len(layered) > 0 {
 		if c, _ := s.Outline.LoadCompass(); c == nil {
 			missing = append(missing, "compass")
