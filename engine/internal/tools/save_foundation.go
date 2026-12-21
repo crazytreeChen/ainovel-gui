@@ -5,10 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/crazytreeChen/ainovel-engine/internal/domain"
+	"github.com/crazytreeChen/ainovel-engine/internal/errs"
+	"github.com/crazytreeChen/ainovel-engine/internal/store"
 	"github.com/voocel/agentcore/schema"
-	"github.com/voocel/ainovel-cli/internal/domain"
-	"github.com/voocel/ainovel-cli/internal/errs"
-	"github.com/voocel/ainovel-cli/internal/store"
 )
 
 // SaveFoundationTool 保存基础设定（premise/outline/characters），Architect 专用。
@@ -22,7 +22,7 @@ func NewSaveFoundationTool(store *store.Store) *SaveFoundationTool {
 
 func (t *SaveFoundationTool) Name() string { return "save_foundation" }
 func (t *SaveFoundationTool) Description() string {
-	return "保存小说基础设定（premise/outline/characters/world_rules/compass 等）。**这是唯一持久化入口**：未经此工具调用保存的内容不会进入 store，只在消息里输出 Markdown/JSON 等于丢失。参数固定为 {type, content, scale?, volume?, arc?}。type 可选 premise / outline / layered_outline / characters / world_rules / expand_arc / append_volume / update_compass / complete_book。premise 时 content 必须是 Markdown 字符串；其他类型 content 优先直接传 JSON 数组或对象。expand_arc 展开骨架弧的详细章节（需 volume + arc）；append_volume 追加新卷（content 为完整 VolumeOutline JSON，含弧结构）；update_compass 更新终局方向（content 为 StoryCompass JSON）；complete_book 宣告全书完结（content 传空对象 {}，直接推 Phase=Complete；调用前必须先通过终卷判定清单，且无返工队列）。scale 可选，仅允许 short / mid / long。"
+	return "保存小说基础设定（premise/outline/characters/world_rules/foreshadow/relationships/compass 等）。**这是唯一持久化入口**：未经此工具调用保存的内容不会进入 store，只在消息里输出 Markdown/JSON 等于丢失。参数固定为 {type, content, scale?, volume?, arc?}。type 可选 premise / outline / layered_outline / characters / world_rules / foreshadow / relationships / expand_arc / append_volume / update_compass / complete_book。premise 时 content 必须是 Markdown 字符串；其他类型 content 优先直接传 JSON 数组或对象。expand_arc 展开骨架弧的详细章节（需 volume + arc）；append_volume 追加新卷（content 为完整 VolumeOutline JSON，含弧结构）；update_compass 更新终局方向（content 为 StoryCompass JSON）；complete_book 宣告全书完结（content 传空对象 {}，直接推 Phase=Complete；调用前必须先通过终卷判定清单，且无返工队列）。scale 可选，仅允许 short / mid / long。"
 }
 func (t *SaveFoundationTool) Label() string { return "保存设定" }
 
@@ -32,9 +32,9 @@ func (t *SaveFoundationTool) ConcurrencySafe(_ json.RawMessage) bool { return fa
 
 func (t *SaveFoundationTool) Schema() map[string]any {
 	return schema.Object(
-		schema.Property("type", schema.Enum("设定类型", "premise", "outline", "layered_outline", "characters", "world_rules", "expand_arc", "append_volume", "update_compass", "complete_book")).Required(),
+		schema.Property("type", schema.Enum("设定类型", "premise", "outline", "layered_outline", "characters", "world_rules", "foreshadow", "relationships", "expand_arc", "append_volume", "update_compass", "complete_book")).Required(),
 		schema.Property("content", map[string]any{
-			"description": "内容。premise 传 Markdown 字符串；其他类型直接传 JSON 数组或对象即可，也兼容传 JSON 字符串。expand_arc 时传章节数组。",
+			"description": "内容。premise 传 Markdown 字符串；其他类型必须直接传 JSON 数组或对象，不要先转成字符串。若字符串值中需要表示称呼、标题或对话，优先使用「」或其他中文引号；必须使用 ASCII 双引号时写成转义后的 \\\"。",
 		}).Required(),
 		schema.Property("scale", schema.Enum("规划级别", "short", "mid", "long")),
 		schema.Property("volume", schema.Int("目标卷序号（仅 expand_arc 时必传）")),
@@ -77,7 +77,11 @@ func (t *SaveFoundationTool) Execute(_ context.Context, args json.RawMessage) (j
 	}
 
 	decode := func(typeName string, out any) error {
-		return decodeFoundationJSON(typeName, content, out)
+		repaired, err := decodeFoundationJSON(typeName, content, out)
+		if err == nil && repaired {
+			result["json_repaired"] = true
+		}
+		return err
 	}
 
 	switch a.Type {
@@ -150,6 +154,26 @@ func (t *SaveFoundationTool) Execute(_ context.Context, args json.RawMessage) (j
 			return nil, fmt.Errorf("save world_rules: %w: %w", errs.ErrStoreWrite, err)
 		}
 		result["count"] = len(rules)
+
+	case "foreshadow":
+		var entries []domain.ForeshadowEntry
+		if err := decode("foreshadow", &entries); err != nil {
+			return nil, err
+		}
+		if err := t.store.World.SaveForeshadowLedger(entries); err != nil {
+			return nil, fmt.Errorf("save foreshadow ledger: %w: %w", errs.ErrStoreWrite, err)
+		}
+		result["count"] = len(entries)
+
+	case "relationships":
+		var entries []domain.RelationshipEntry
+		if err := decode("relationships", &entries); err != nil {
+			return nil, err
+		}
+		if err := t.store.World.SaveRelationships(entries); err != nil {
+			return nil, fmt.Errorf("save relationships: %w: %w", errs.ErrStoreWrite, err)
+		}
+		result["count"] = len(entries)
 
 	case "expand_arc":
 		if a.Volume <= 0 || a.Arc <= 0 {
@@ -227,7 +251,7 @@ func (t *SaveFoundationTool) Execute(_ context.Context, args json.RawMessage) (j
 		result["last_updated"] = compass.LastUpdated
 
 	default:
-		return nil, fmt.Errorf("unknown type %q, expected premise/outline/layered_outline/characters/world_rules/expand_arc/append_volume/update_compass/complete_book: %w", a.Type, errs.ErrToolArgs)
+		return nil, fmt.Errorf("unknown type %q, expected premise/outline/layered_outline/characters/world_rules/foreshadow/relationships/expand_arc/append_volume/update_compass/complete_book: %w", a.Type, errs.ErrToolArgs)
 	}
 
 	// checkpoint
@@ -271,45 +295,15 @@ func foundationArtifact(t string) string {
 		return "characters.json"
 	case "world_rules":
 		return "world_rules.json"
+	case "foreshadow":
+		return "foreshadow_ledger.json"
+	case "relationships":
+		return "relationship_state.json"
 	case "update_compass":
 		return "meta/compass.json"
 	default:
 		return ""
 	}
-}
-
-// decodeFoundationJSON 解析 save_foundation 的 content 字段，失败时附上行列位置
-// 和最常见的修复提示，让 LLM 下一次重试能直接定位而不是盲猜。
-func decodeFoundationJSON(typeName, content string, out any) error {
-	err := json.Unmarshal([]byte(content), out)
-	if err == nil {
-		return nil
-	}
-	hint := `常见原因：字符串值中的双引号未转义为 \", 换行未转义为 \n, 或对象字段间漏了逗号。请整段重新生成一次。`
-	if se, ok := err.(*json.SyntaxError); ok {
-		line, col := offsetToLineCol(content, int(se.Offset))
-		return fmt.Errorf("parse %s JSON (line %d col %d): %w — %s", typeName, line, col, err, hint)
-	}
-	return fmt.Errorf("parse %s JSON: %w — %s", typeName, err, hint)
-}
-
-func offsetToLineCol(s string, offset int) (int, int) {
-	if offset < 0 {
-		offset = 0
-	}
-	if offset > len(s) {
-		offset = len(s)
-	}
-	line, col := 1, 1
-	for i := 0; i < offset; i++ {
-		if s[i] == '\n' {
-			line++
-			col = 1
-		} else {
-			col++
-		}
-	}
-	return line, col
 }
 
 func normalizeFoundationContent(raw json.RawMessage) (string, error) {

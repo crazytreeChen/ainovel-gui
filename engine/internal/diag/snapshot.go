@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/voocel/ainovel-cli/internal/domain"
-	"github.com/voocel/ainovel-cli/internal/store"
+	"github.com/crazytreeChen/ainovel-engine/internal/domain"
+	"github.com/crazytreeChen/ainovel-engine/internal/store"
 )
 
 // Snapshot 是对 output 目录全部工件的只读快照。

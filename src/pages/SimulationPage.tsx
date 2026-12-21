@@ -55,7 +55,7 @@ export default function SimulationPage() {
         {!profile ? (
           <div style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius)', padding: 60, textAlign: 'center' }}>
             <div className="text-dim" style={{ fontSize: 14, marginBottom: 8 }}>尚未生成仿写画像</div>
-            <div className="text-dim" style={{ fontSize: 12 }}>需要先运行 ainovel-cli 的 /simulate 命令生成数据</div>
+            <div className="text-dim" style={{ fontSize: 12 }}>需要先运行内置创作引擎生成数据</div>
           </div>
         ) : (
           <>

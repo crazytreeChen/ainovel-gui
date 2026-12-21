@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/voocel/ainovel-cli/internal/tools"
+	"github.com/crazytreeChen/ainovel-engine/internal/tools"
 )
 
 //go:embed prompts/*.md

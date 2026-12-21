@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/voocel/ainovel-cli/internal/bootstrap"
+	"github.com/crazytreeChen/ainovel-engine/internal/bootstrap"
 )
 
 const fetchModelsTimeout = 15 * time.Second

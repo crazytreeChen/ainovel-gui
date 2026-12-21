@@ -8,8 +8,8 @@ import (
 
 	"github.com/voocel/agentcore"
 	corecontext "github.com/voocel/agentcore/context"
-	"github.com/voocel/ainovel-cli/internal/domain"
-	"github.com/voocel/ainovel-cli/internal/store"
+	"github.com/crazytreeChen/ainovel-engine/internal/domain"
+	"github.com/crazytreeChen/ainovel-engine/internal/store"
 )
 
 const defaultStoreSummaryBudgetTokens = 7000

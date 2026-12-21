@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/voocel/ainovel-cli/internal/host"
+	"github.com/crazytreeChen/ainovel-engine/internal/host"
 )
 
 func TestRenderTopBarShowsVersion(t *testing.T) {
@@ -13,7 +13,7 @@ func TestRenderTopBarShowsVersion(t *testing.T) {
 		ModelName: "test-model",
 		NovelName: "测试小说",
 	}, 120, "", "v1.2.3")
-	if !strings.Contains(out, "ainovel-cli v1.2.3") {
+	if !strings.Contains(out, "ainovel-engine v1.2.3") {
 		t.Fatalf("top bar missing version: %q", out)
 	}
 }

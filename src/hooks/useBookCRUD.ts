@@ -121,7 +121,7 @@ export function useBookCRUD(): UseBookCRUDReturn {
 
     const info = await window.electronAPI.scanWorkspace(dir)
     if (!info) {
-      showToast('所选目录不是有效的 ainovel-cli 工作目录（缺少 output/ 子目录）', 'error')
+      showToast('所选目录不是有效的作品工作目录（缺少 output/ 子目录）', 'error')
       return
     }
 

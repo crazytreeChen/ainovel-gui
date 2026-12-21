@@ -3,8 +3,8 @@ package eval
 import (
 	"fmt"
 
-	"github.com/voocel/ainovel-cli/internal/diag"
-	"github.com/voocel/ainovel-cli/internal/stylestat"
+	"github.com/crazytreeChen/ainovel-engine/internal/diag"
+	"github.com/crazytreeChen/ainovel-engine/internal/stylestat"
 )
 
 // Outcome 是单个 case 的门禁结论。

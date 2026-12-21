@@ -8,8 +8,8 @@ import (
 	"testing"
 
 	"github.com/voocel/agentcore"
-	"github.com/voocel/ainovel-cli/internal/domain"
-	storepkg "github.com/voocel/ainovel-cli/internal/store"
+	"github.com/crazytreeChen/ainovel-engine/internal/domain"
+	storepkg "github.com/crazytreeChen/ainovel-engine/internal/store"
 )
 
 // helper：构造一个处于 Writing 阶段、分层模式的 Progress。

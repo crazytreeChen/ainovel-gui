@@ -1,6 +1,10 @@
+import { dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import tsPlugin from '@typescript-eslint/eslint-plugin'
 import tsParser from '@typescript-eslint/parser'
 import reactHooksPlugin from 'eslint-plugin-react-hooks'
+
+const configDir = dirname(fileURLToPath(import.meta.url))
 
 export default [
   {
@@ -11,7 +15,7 @@ export default [
         sourceType: 'module',
         ecmaFeatures: { jsx: true },
         project: './tsconfig.json',
-        tsconfigRootDir: new URL('.', import.meta.url).pathname.slice(0, -1),
+        tsconfigRootDir: configDir,
       },
       globals: {
         browser: true,
@@ -74,7 +78,7 @@ export default [
         sourceType: 'commonjs',
         ecmaFeatures: { jsx: true },
         project: './electron/tsconfig.json',
-        tsconfigRootDir: new URL('.', import.meta.url).pathname.slice(0, -1),
+        tsconfigRootDir: configDir,
       },
       globals: { node: true },
     },

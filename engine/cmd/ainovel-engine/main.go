@@ -6,13 +6,13 @@ import (
 	"os"
 	"strings"
 
-	"github.com/voocel/ainovel-cli/assets"
-	"github.com/voocel/ainovel-cli/internal/bootstrap"
-	"github.com/voocel/ainovel-cli/internal/entry/headless"
-	"github.com/voocel/ainovel-cli/internal/entry/tui"
-	"github.com/voocel/ainovel-cli/internal/eval"
-	"github.com/voocel/ainovel-cli/internal/rules"
-	buildversion "github.com/voocel/ainovel-cli/internal/version"
+	"github.com/crazytreeChen/ainovel-engine/assets"
+	"github.com/crazytreeChen/ainovel-engine/internal/bootstrap"
+	"github.com/crazytreeChen/ainovel-engine/internal/entry/headless"
+	"github.com/crazytreeChen/ainovel-engine/internal/entry/tui"
+	"github.com/crazytreeChen/ainovel-engine/internal/eval"
+	"github.com/crazytreeChen/ainovel-engine/internal/rules"
+	buildversion "github.com/crazytreeChen/ainovel-engine/internal/version"
 )
 
 var (
@@ -207,8 +207,8 @@ func versionInfo() buildversion.Info {
 func runSelfUpdate(target string) error {
 	info := versionInfo()
 	result, err := buildversion.Update(context.Background(), buildversion.UpdateOptions{
-		Repo:           "voocel/ainovel-cli",
-		BinaryName:     "ainovel-cli",
+		Repo:           "voocel/ainovel-engine",
+		BinaryName:     "ainovel-engine",
 		TargetVersion:  target,
 		CurrentVersion: info.Version,
 	})
@@ -216,10 +216,10 @@ func runSelfUpdate(target string) error {
 		return err
 	}
 	if !result.Updated {
-		fmt.Printf("ainovel-cli 已是最新版本 %s\n", result.Version)
+		fmt.Printf("ainovel-engine 已是最新版本 %s\n", result.Version)
 		return nil
 	}
-	fmt.Printf("ainovel-cli 已更新到 %s\n", result.Version)
+	fmt.Printf("ainovel-engine 已更新到 %s\n", result.Version)
 	fmt.Printf("安装位置：%s\n", result.Path)
 	return nil
 }

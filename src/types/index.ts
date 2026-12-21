@@ -109,6 +109,8 @@ export const FLOW_LABELS: Record<string, string> = {
 
 export const AGENT_DISPLAY: Record<string, string> = {
   architect: '架构师',
+  architect_long: '长篇规划师',
+  architect_short: '短篇规划师',
   coordinator: '协调器',
   writer: '写手',
   editor: '编辑',
@@ -116,6 +118,8 @@ export const AGENT_DISPLAY: Record<string, string> = {
 
 export const AGENT_COLORS: Record<string, string> = {
   architect: '#5fb8a3',
+  architect_long: '#5fb8a3',
+  architect_short: '#5fb8a3',
   coordinator: '#e5b449',
   writer: '#7ec5d8',
   editor: '#e09b5a',
@@ -156,6 +160,19 @@ export const EVENT_SUMMARY_LABELS: Record<string, string> = {
   check_consistency: '一致性检查',
   novel_context: '小说上下文',
   save_user_rules: '保存用户规则',
+  save_foundation: '保存基础设定',
+  draft_chapter: '撰写章节',
+  plan_chapter: '规划章节',
+  save_review: '保存评审',
+  save_arc_summary: '保存弧摘要',
+  save_volume_summary: '保存卷摘要',
+  reopen_book: '重新打开作品',
+  premise: '故事前提',
+  characters: '角色设定',
+  world_rules: '世界规则',
+  layered_outline: '分层大纲',
+  foreshadow: '伏笔规划',
+  relationships: '关系规划',
   load_user_rules: '加载用户规则',
   update_outline: '更新大纲',
   update_characters: '更新角色',
@@ -172,6 +189,8 @@ export const EVENT_SUMMARY_LABELS: Record<string, string> = {
   tool_result_truncate: '工具结果截断',
   context_compact: '上下文压缩',
   // Agent
+  architect_long: '长篇规划师',
+  architect_short: '短篇规划师',
   subagent: '子代理',
   writer: '写手',
   editor: '编辑',
@@ -186,10 +205,11 @@ export const EVENT_SUMMARY_LABELS: Record<string, string> = {
 
 /** 翻译事件摘要中的英文关键词为中文 */
 export function translateEventSummary(summary: string): string {
+  let translated = summary
   for (const [en, zh] of Object.entries(EVENT_SUMMARY_LABELS)) {
-    if (summary.includes(en)) {
-      return summary.replace(new RegExp(en, 'g'), zh)
+    if (translated.includes(en)) {
+      translated = translated.replace(new RegExp(en, 'g'), zh)
     }
   }
-  return summary
+  return translated
 }

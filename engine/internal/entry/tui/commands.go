@@ -6,7 +6,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/voocel/ainovel-cli/internal/host"
+	"github.com/crazytreeChen/ainovel-engine/internal/host"
 )
 
 type slashCommandSpec struct {

@@ -4,7 +4,7 @@ import BookNavSidebar from '@/components/BookNavSidebar'
 import { useBookId } from '@/hooks/useBookId'
 import BackButton from '@/components/BackButton'
 
-interface TimelineEvent { chapter: number; time: string; event: string; characters: string[] }
+interface TimelineEvent { chapter: number; time: string; event: string; characters: string[]; planned?: boolean }
 interface ForeshadowEntry { id: string; description: string; plantedAt: number; status: string; resolvedAt?: number }
 interface RelationshipEntry { characterA: string; characterB: string; relation: string; chapter: number }
 interface StateChange { chapter: number; entity: string; field: string; oldValue: string; newValue: string; reason: string }
@@ -22,11 +22,15 @@ export default function TimelinePage() {
   const [loading, setLoading] = useState(true)
   const [tab, setTab] = useState<'timeline' | 'foreshadow' | 'relations'>('timeline')
 
-  useEffect(() => { loadData() }, [id])
+  useEffect(() => {
+    void loadData()
+    const timer = setInterval(() => { void loadData(false) }, 10000)
+    return () => clearInterval(timer)
+  }, [id])
 
-  async function loadData() {
+  async function loadData(showLoading = true) {
     if (!id || !window.electronAPI) return
-    setLoading(true)
+    if (showLoading) setLoading(true)
     const data = await window.electronAPI.getBookTimeline(id)
     if (data) {
       setEvents(data.timeline || [])
@@ -34,7 +38,7 @@ export default function TimelinePage() {
       setRelations(data.relationships || [])
       setStateChanges(data.stateChanges || [])
     }
-    setLoading(false)
+    if (showLoading) setLoading(false)
   }
 
   return (
@@ -60,10 +64,16 @@ export default function TimelinePage() {
           <div className="flex-1 scroll-y mono text-sm" style={{ lineHeight: 1.8 }}>
             {tab === 'timeline' && (
               <div>
+                {events.some(event => event.planned) && (
+                  <div className="text-dim text-xs mb-8">
+                    当前显示大纲规划事件；章节提交后会切换为正式时间线。
+                  </div>
+                )}
                 {events.map((ev) => (
                   <div key={`ev-${ev.chapter}-${ev.event}`} className="flex-row gap-12 border-bottom" style={{ padding: '4px 0' }}>
                     <span className="text-accent" style={{ minWidth: 40, fontWeight: 'bold' }}>#{ev.chapter}</span>
-                    <span className="text-dim" style={{ minWidth: 70 }}>{ev.time || '-'}</span>
+                    <span className="text-dim" style={{ minWidth: 70 }}>{ev.planned ? '待发生' : (ev.time || '-')}</span>
+                    {ev.planned && <span className="tag-sm text-accent2">规划</span>}
                     <span className="flex-1">{ev.event}</span>
                     {ev.characters?.length > 0 && <span className="text-accent2 text-xs">{ev.characters.join(', ')}</span>}
                   </div>

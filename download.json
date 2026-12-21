@@ -1,6 +1,6 @@
 {
-  "version": "0.6.4",
-  "release_notes": "## v0.6.4 更新内容\n\n### 创作工作台\n- 修复运行期同步错误归属到第一本书的问题，当前书籍会作为 run/usage/progress 同步目标\n- 即使尚未生成 progress.json，也会继续读取 run.json 与 usage.json，用于显示当前模型和 token\n- 修复创作进程退出后强制返回欢迎页的问题，保留当前工作台上下文并按快照状态切换\n- 修复完成态状态标签误显示为 READY 的问题\n\n### 验证\n- typecheck 已通过",
+  "version": "0.6.6",
+  "release_notes": "## v0.6.6 更新内容\n\n### 安全与稳定性\n- 加强 Provider IPv6 本地地址识别，避免压缩与展开格式绕过校验\n- 修复导出文件名中的路径字符及 Windows 保留名称问题\n- 完整项目重复导出时生成新目录，避免清空已有导出内容",
   "release_date": "2026-07-06",
   "downloads": {
     "mac-arm64": {

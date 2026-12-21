@@ -7,8 +7,8 @@ import (
 
 	"github.com/charmbracelet/bubbles/viewport"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/voocel/ainovel-cli/internal/host"
-	"github.com/voocel/ainovel-cli/internal/utils"
+	"github.com/crazytreeChen/ainovel-engine/internal/host"
+	"github.com/crazytreeChen/ainovel-engine/internal/utils"
 )
 
 // renderEventContent 将事件列表渲染为层次化事件流。

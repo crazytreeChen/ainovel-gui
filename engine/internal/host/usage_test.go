@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"github.com/voocel/agentcore"
-	"github.com/voocel/ainovel-cli/internal/models"
+	"github.com/crazytreeChen/ainovel-engine/internal/models"
 )
 
 // makeUsageMsg 构造一条 OnMessage 回调能接受的消息（带 Usage）。

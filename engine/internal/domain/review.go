@@ -1,5 +1,12 @@
 package domain
 
+import (
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+)
+
 // TimelineEvent 时间线事件。
 type TimelineEvent struct {
 	Chapter    int      `json:"chapter"`
@@ -17,6 +24,32 @@ type ForeshadowEntry struct {
 	ResolvedAt  int    `json:"resolved_at,omitempty"`
 }
 
+func (f *ForeshadowEntry) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		ID          string          `json:"id"`
+		Description string          `json:"description"`
+		PlantedAt   json.RawMessage `json:"planted_at"`
+		Status      string          `json:"status"`
+		ResolvedAt  json.RawMessage `json:"resolved_at"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	plantedAt, err := parseFlexibleInt(raw.PlantedAt, "planted_at")
+	if err != nil {
+		return err
+	}
+	resolvedAt, err := parseFlexibleInt(raw.ResolvedAt, "resolved_at")
+	if err != nil {
+		return err
+	}
+	*f = ForeshadowEntry{
+		ID: raw.ID, Description: raw.Description, PlantedAt: plantedAt,
+		Status: raw.Status, ResolvedAt: resolvedAt,
+	}
+	return nil
+}
+
 // ForeshadowUpdate 伏笔增量操作。
 type ForeshadowUpdate struct {
 	ID          string `json:"id"`
@@ -30,6 +63,51 @@ type RelationshipEntry struct {
 	CharacterB string `json:"character_b"`
 	Relation   string `json:"relation"`
 	Chapter    int    `json:"chapter"`
+}
+
+func (r *RelationshipEntry) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		CharacterA string          `json:"character_a"`
+		CharacterB string          `json:"character_b"`
+		Relation   string          `json:"relation"`
+		Chapter    json.RawMessage `json:"chapter"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	chapter, err := parseFlexibleInt(raw.Chapter, "chapter")
+	if err != nil {
+		return err
+	}
+	*r = RelationshipEntry{
+		CharacterA: raw.CharacterA, CharacterB: raw.CharacterB,
+		Relation: raw.Relation, Chapter: chapter,
+	}
+	return nil
+}
+
+func parseFlexibleInt(raw json.RawMessage, field string) (int, error) {
+	value := strings.TrimSpace(string(raw))
+	if value == "" || value == "null" {
+		return 0, nil
+	}
+	var number int
+	if err := json.Unmarshal(raw, &number); err == nil {
+		return number, nil
+	}
+	var text string
+	if err := json.Unmarshal(raw, &text); err != nil {
+		return 0, fmt.Errorf("%s 必须是整数或整数字符串: %w", field, err)
+	}
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return 0, nil
+	}
+	number, err := strconv.Atoi(text)
+	if err != nil {
+		return 0, fmt.Errorf("%s 必须是整数或整数字符串: %w", field, err)
+	}
+	return number, nil
 }
 
 // ConsistencyIssue 一致性问题。

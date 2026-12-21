@@ -5,7 +5,7 @@
  * 
  * 构建流程:
  *   1. 生成图标
- *   2. 编译 ainovel-cli 二进制（含 UPX 压缩，如有）
+ *   2. 编译 GUI 内置创作引擎
  *   3. 清理 node_modules 无用文件（减少 asar 体积）
  *   4. 构建渲染进程 (Vite) + 主进程 (tsc)
  *   5. electron-builder 打包分发
@@ -18,19 +18,15 @@
  *   node scripts/build.cjs --no-clean # 跳过 node_modules 清理
  * 
  * 环境变量:
- *   AINOVEL_BIN=path  指定 ainovel-cli 路径（自动打包进安装包）
  *   GH_TOKEN=xxx      用于上传 release 的 GitHub token
  */
 
-const { execSync } = require('child_process')
-const { existsSync, copyFileSync, mkdirSync, readdirSync } = require('fs')
+const { execFileSync, execSync } = require('child_process')
+const { existsSync, readdirSync, statSync } = require('fs')
 const { join } = require('path')
 const os = require('os')
 
 const ROOT = join(__dirname, '..')
-const BUILD_DIR = join(ROOT, 'build')
-const AINOVEL_BIN_DIR = join(BUILD_DIR, 'ainovel-cli', 'bin')
-
 // 颜色
 const RED = '\x1b[31m'
 const GREEN = '\x1b[32m'
@@ -55,39 +51,12 @@ function run(cmd, opts = {}) {
   return execSync(cmd, { cwd: ROOT, stdio: 'inherit', ...opts })
 }
 
-function buildCliBinary() {
-  log('cli', 'Building ainovel-cli from engine...')
-  try {
-    execSync('node scripts/build-cli.cjs', { cwd: ROOT, stdio: 'inherit' })
-  } catch {
-    warn('ainovel-cli build failed, continuing without bundled CLI')
-  }
-}
-
-function prepareAinovelBinary() {
-  const binEnv = process.env.AINOVEL_BIN
-  if (!binEnv) {
-    log('bin', 'AINOVEL_BIN not set, skipping bundled ainovel-cli')
-    return
-  }
-
-  if (!existsSync(binEnv)) {
-    warn(`AINOVEL_BIN path not found: ${binEnv}`)
-    return
-  }
-
-  mkdirSync(AINOVEL_BIN_DIR, { recursive: true })
-
-  const filename = os.platform() === 'win32' ? 'ainovel-cli.exe' : 'ainovel-cli'
-  const dest = join(AINOVEL_BIN_DIR, filename)
-  copyFileSync(binEnv, dest)
-
-  // macOS/Linux 设置可执行权限
-  if (os.platform() !== 'win32') {
-    execSync(`chmod +x "${dest}"`)
-  }
-
-  log('bin', `Bundled ainovel-cli: ${dest}`)
+function buildEngine() {
+  log('engine', 'Building internal engine...')
+  execFileSync(process.execPath, [join(ROOT, 'scripts', 'build-engine.cjs')], {
+    cwd: ROOT,
+    stdio: 'inherit',
+  })
 }
 
 function generateIcons() {
@@ -138,8 +107,12 @@ function distribute(target) {
   run(`npx electron-builder ${flag}`)
 }
 
+function resolveTarget(args, platform) {
+  return args.find((arg) => !arg.startsWith('--')) || (platform === 'win32' ? 'win' : 'mac')
+}
+
 function main() {
-  const target = process.argv[2] || os.platform() === 'win32' ? 'win' : 'mac'
+  const target = resolveTarget(process.argv.slice(2), os.platform())
 
   console.log(`${GREEN}═══════════════════════════════════════${RESET}`)
   console.log(`${GREEN}   AINovel GUI Build Script${RESET}`)
@@ -148,8 +121,7 @@ function main() {
   console.log(`${GREEN}═══════════════════════════════════════${RESET}`)
 
   generateIcons()
-  buildCliBinary()
-  prepareAinovelBinary()
+  buildEngine()
   cleanNodeModules()
   buildApp()
   distribute(target)
@@ -159,10 +131,11 @@ function main() {
   if (existsSync(releaseDir)) {
     console.log(`\n${GREEN}✅ Build complete! Artifacts:${RESET}`)
     for (const file of readdirSync(releaseDir)) {
-      const size = execSync(`ls -lh "${join(releaseDir, file)}"`, { encoding: 'utf8' }).split(' ').filter(Boolean).slice(4, 5).join(' ')
-      console.log(`  📦 ${file} (${size || '?'})`)
+      const sizeMb = (statSync(join(releaseDir, file)).size / (1024 * 1024)).toFixed(1)
+      console.log(`  ${file} (${sizeMb} MB)`)
     }
   }
 }
 
-main()
+if (require.main === module) main()
+module.exports = { resolveTarget }

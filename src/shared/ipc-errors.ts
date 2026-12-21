@@ -37,7 +37,7 @@ export const ErrorCodes = {
   WRITING_START_FAILED: 'WRITING_START_FAILED',
   WRITING_RESUME_FAILED: 'WRITING_RESUME_FAILED',
   WRITING_STOP_FAILED: 'WRITING_STOP_FAILED',
-  CLI_NOT_FOUND: 'CLI_NOT_FOUND',
+  ENGINE_NOT_FOUND: 'ENGINE_NOT_FOUND',
   
   // 审查相关
   REVIEW_SAVE_FAILED: 'REVIEW_SAVE_FAILED',
@@ -85,7 +85,7 @@ export function getErrorMessage(error: IPCError): string {
   const messages: Record<string, string> = {
     [ErrorCodes.BOOK_NOT_FOUND]: '未找到该书籍',
     [ErrorCodes.CHAPTER_NOT_FOUND]: '未找到该章节',
-    [ErrorCodes.CLI_NOT_FOUND]: '未找到 ainovel-cli，请先安装',
+    [ErrorCodes.ENGINE_NOT_FOUND]: '未找到内置创作引擎，请重新安装应用',
     [ErrorCodes.DB_READ_ERROR]: '数据读取失败',
     [ErrorCodes.DB_WRITE_ERROR]: '数据写入失败',
     [ErrorCodes.WRITING_START_FAILED]: '创作启动失败',

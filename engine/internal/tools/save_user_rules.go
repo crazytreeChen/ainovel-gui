@@ -7,9 +7,9 @@ import (
 	"strings"
 
 	"github.com/voocel/agentcore/schema"
-	"github.com/voocel/ainovel-cli/internal/errs"
-	"github.com/voocel/ainovel-cli/internal/rules"
-	"github.com/voocel/ainovel-cli/internal/userrules"
+	"github.com/crazytreeChen/ainovel-engine/internal/errs"
+	"github.com/crazytreeChen/ainovel-engine/internal/rules"
+	"github.com/crazytreeChen/ainovel-engine/internal/userrules"
 )
 
 // SaveUserRulesTool 持久化用户的长效"写作风格/质量"要求（仅 Coordinator 持有）。

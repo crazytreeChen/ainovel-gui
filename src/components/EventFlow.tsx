@@ -1,6 +1,7 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useAppStore } from '@/stores/useAppStore'
 import { CATEGORY_COLORS, AGENT_COLORS, AGENT_DISPLAY, translateEventSummary } from '@/types'
+import { compactEvents } from '@/lib/utils/eventCompact'
 
 function formatTime(ts: string): string {
   if (!ts) return ''
@@ -23,8 +24,10 @@ function formatDuration(d: number): string {
 
 export default function EventFlow() {
   const events = useAppStore((s) => s.events)
+  const compactedEvents = useMemo(() => compactEvents(events), [events])
   const containerRef = useRef<HTMLDivElement>(null)
   const autoScrollRef = useRef(true)
+  const [expanded, setExpanded] = useState<number | null>(null)
 
   // 检测用户是否手动滚动离开底部
   const handleScroll = () => {
@@ -47,9 +50,13 @@ export default function EventFlow() {
   return (
     <div ref={containerRef} onScroll={handleScroll} style={{ height: '100%', overflow: 'auto' }}>
       <div className="panel-header">事件流</div>
-      {events.slice(-200).map((ev, i) => {
+      {compactedEvents.slice(-200).map((ev, i) => {
         const indent = ev.depth > 0 ? '  ' : ''
-        const ts = formatTime(ev.time)
+        const startTime = formatTime(ev.time)
+        const endTime = formatTime(ev.sources[ev.sources.length - 1]?.time || ev.time)
+        const ts = ev.count > 1 && startTime !== endTime
+          ? `${startTime}–${endTime}`
+          : startTime
         const color = CATEGORY_COLORS[ev.category] || '#8a8175'
 
         let icon = '·'
@@ -96,16 +103,37 @@ export default function EventFlow() {
           <div
             key={`${ev.time}-${ev.category}-${ev.summary}-${ev.agent}-${i}`}
             className="event-line"
-            style={{ color: lineColor }}
+            style={{ color: lineColor, cursor: ev.count > 1 || ev.detail ? 'pointer' : undefined }}
+            role={ev.count > 1 || ev.detail ? 'button' : undefined}
+            tabIndex={ev.count > 1 || ev.detail ? 0 : undefined}
+            onClick={() => setExpanded(expanded === i ? null : i)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault()
+                setExpanded(expanded === i ? null : i)
+              }
+            }}
+            title={ev.count > 1 || ev.detail ? '点击展开原始事件' : undefined}
           >
             <span className="event-time">{ts}</span>
             {indent}
             <span className="event-icon">{icon}</span>
             <span className="event-summary">{summary}</span>
+            {ev.count > 1 && <span className="event-count">×{ev.count}</span>}
             {ev.duration > 0 && (
               <span className="text-dim" style={{ fontSize: 10 }}>
                 {' '}({formatDuration(ev.duration)})
               </span>
+            )}
+            {expanded === i && (
+              <div className="event-detail">
+                {ev.sources.map((source, sourceIndex) => (
+                  <div key={`${source.time}-${sourceIndex}`}>
+                    {formatTime(source.time)} {translateEventSummary(source.summary)}
+                    {source.detail ? ` — ${source.detail}` : ''}
+                  </div>
+                ))}
+              </div>
             )}
           </div>
         )

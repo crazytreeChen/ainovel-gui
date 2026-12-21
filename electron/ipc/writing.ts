@@ -3,11 +3,19 @@ export {}
 /**
  * 创作控制 IPC（start/resume/pause/stop + 流式输出）
  */
-const { state, getDB, getAinovelBinary } = require('../context')
+const { state, getDB, getEngineBinary } = require('../context')
 const { createLogger } = require('../logger')
 const { join } = require('path')
 const { existsSync, mkdirSync, readFileSync } = require('fs')
-const { spawn } = require('child_process')
+const { validateBookId } = require('../path-validator')
+const { writeJson } = require('../book-store')
+const { engineService } = require('../engine-service')
+const { createPlanningSync } = require('../planning-sync')
+const { createRuntimeSync } = require('../runtime-sync')
+const { createWritingSnapshotService } = require('../writing-snapshot')
+const { createWritingEventsHandler } = require('../writing-events')
+const { createWritingProcessService } = require('../writing-process')
+const { createWritingStartService } = require('../writing-start')
 
 const log = createLogger('ipc:writing')
 
@@ -357,7 +365,7 @@ function register(ipcMain: Electron.IpcMain) {
             state.ainovelProcess.kill('SIGINT')
           }
         } catch (e: any) { /* 进程可能已退出，忽略 */ }
-        // 短暂等待让 CLI 进入输入处理状态
+        // 短暂等待让内部引擎进入输入处理状态
         await new Promise(r => setTimeout(r, 100))
         state.ainovelProcess.stdin.write(text + '\n')
         state.engineEvents.push({ time: timeStr, category: 'USER', summary: text.slice(0, 120), detail: text, agent: '', depth: 0, level: 'info', duration: 0, bookId: state.activeWritingBookId || bookId || '' })
@@ -404,7 +412,7 @@ function register(ipcMain: Electron.IpcMain) {
 
   /**
    * 规划完成后用户确认继续
-   * 重置 pendingUserConfirm 标志，重新 spawn CLI 恢复创作
+   * 重置 pendingUserConfirm 标志，重新启动内部引擎恢复创作
    */
   ipcMain.handle('confirm-continue-writing', async (_e: Electron.IpcMainInvokeEvent, bookId: string): Promise<WritingStartResult> => {
     await stopAinovelProcess()
@@ -444,9 +452,10 @@ function register(ipcMain: Electron.IpcMain) {
   })
 
   // ── 运行时读取（快照/事件/章节）──
-  ipcMain.handle('get-snapshot', createSnapshotHandler())
-  ipcMain.handle('get-events', createEventsHandler())
-  ipcMain.handle('clear-events', () => {
+  ipcMain.handle('get-snapshot', snapshotService.createSnapshotHandler())
+  ipcMain.handle('get-events', getEventsHandler)
+  ipcMain.handle('clear-events', (_e: Electron.IpcMainInvokeEvent, bookId?: string) => {
+    if (bookId && bookId !== state.activeWritingBookId) return true
     state.engineEvents.length = 0
     return true
   })
@@ -520,59 +529,17 @@ function register(ipcMain: Electron.IpcMain) {
     getDB().createBook(book)
     log.info('create-book-auto: 书籍创建完成', { id, tempName })
     
-    // 3. 停止已有进程，启动 CLI 带 --prompt
+    // 3. 停止已有引擎，启动内部创作流程
     await stopAinovelProcess()
-    const binary = getAinovelBinary()
-    if (!fExists(binary)) return { error: '未找到 ainovel-cli 二进制文件', book: { ...book, completedCount: 0 } }
-    
-    const args = ['--headless', '--prompt', premise.trim()]
-    if (state.configPath) args.push('--config', state.configPath)
-    
-    try {
-      state.outputDir = bookDir
-      state.activeWritingBookId = id
-      state.lastWritingExitCode = null
-      state.ainovelProcess = spawn(binary, args, {
-        cwd: bookDir,
-        stdio: ['pipe', 'pipe', 'pipe'],
-        env: { ...process.env },
-      })
-      
-      // 收集 stderr（事件日志）
-      let stderrData = ''
-      state.ainovelProcess.stderr.on('data', (data: any) => {
-        const text = data.toString(); stderrData += text
-        parseStderr(text)
-      })
-      
-      // 处理 stdout（流式输出）
-      let streamBuf = '', streamMode = 'content'
-      let streamTimer: ReturnType<typeof setTimeout> | null = null
-      state.ainovelProcess.stdout.on('data', (data: any) => {
-        const text = data.toString()
-        const clean = text.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '')
-        if (!clean || !state.mainWindow || state.mainWindow.isDestroyed()) return
-        const tIdx = clean.indexOf('[T]'), cIdx = clean.indexOf('[C]')
-        if (tIdx >= 0 || cIdx >= 0) {
-          if (streamBuf && streamBuf.trim()) { state.mainWindow.webContents.send('stream-output', JSON.stringify({ type: streamMode, text: streamBuf.trim() })); streamBuf = '' }
-          if (tIdx >= 0) streamMode = 'thinking'
-          if (cIdx >= 0) streamMode = 'content'
-          const idx = tIdx >= 0 ? tIdx + 3 : cIdx + 3
-          const rest = clean.substring(idx).trim()
-          if (rest) streamBuf = rest
-        } else { streamBuf += clean }
-        if (streamBuf.length > 100 && streamBuf.trim()) { state.mainWindow.webContents.send('stream-output', JSON.stringify({ type: streamMode, text: streamBuf.trim() })); streamBuf = '' }
-        if (!streamTimer) { streamTimer = setTimeout(() => { streamTimer = null; if (streamBuf && streamBuf.trim()) { state.mainWindow.webContents.send('stream-output', JSON.stringify({ type: streamMode, text: streamBuf.trim() })); streamBuf = '' } }, 500) }
-      })
-      
-      state.ainovelProcess.on('exit', (code: number | null) => {
-        state.lastWritingExitCode = code
-        stopRuntimeSync(); state.ainovelProcess = null
-        if (code !== 0 && stderrData) log.error('create-book-auto:exit', { code, stderr: stderrData.slice(-2000) })
-        sendProcessExited(code)
+    const started = writingStart.start({
+      bookId: id,
+      cwd: bookDir,
+      args: writingStart.engineArgs(['--prompt', premise.trim()]),
+      label: 'create-book-auto',
+      onExit: () => {
         // 尝试读取生成的书籍名称更新 SQLite
         try {
-          const progJson = readStoreJSON('meta/progress.json')
+          const progJson = readStoreJSON('meta/progress.json', bookDir)
           if (progJson?.novel_name) {
             getDB().updateBook(id, { name: progJson.novel_name, phase: progJson.phase || 'init' })
           }
@@ -624,6 +591,8 @@ function register(ipcMain: Electron.IpcMain) {
       log.error('create-book-auto:spawn', e)
       return { error: e.message || '启动创作引擎失败', book: { ...book, completedCount: 0 } }
     }
+    log.info('create-book-auto: 内部引擎已启动', { id, bookDir })
+    return { book: { ...book, completedCount: 0 }, error: null }
   })
 }
 
@@ -1109,44 +1078,7 @@ function deriveStatusLabel(snap: any) {
 }
 
 function stopAinovelProcess() {
-  return new Promise<void>((resolve) => {
-    if (!state.ainovelProcess || state.ainovelProcess.exitCode !== null) { resolve(); return }
-    const proc = state.ainovelProcess
-    let sigtermTimer: ReturnType<typeof setTimeout> | null = null
-    let sigkillTimer: ReturnType<typeof setTimeout> | null = null
-    let settled = false
-
-    const onExit = () => {
-      if (settled) return
-      settled = true
-      if (sigtermTimer) clearTimeout(sigtermTimer)
-      if (sigkillTimer) clearTimeout(sigkillTimer)
-      resolve()
-    }
-
-    try {
-      proc.kill('SIGTERM')
-      proc.on('exit', onExit)
-      sigtermTimer = setTimeout(() => {
-        if (settled) return
-        try {
-          proc.kill('SIGKILL')
-          sigkillTimer = setTimeout(onExit, 1000)
-        } catch {
-          log.warn('stopAinovelProcess: SIGKILL failed, process may have already exited')
-          onExit()
-        }
-      }, 5000)
-    } catch {
-      log.warn('stopAinovelProcess: process may have already exited')
-      onExit()
-    }
-  }).then(() => {
-    state.ainovelProcess = null
-    state.engineEvents.length = 0
-    delete state._lastStderrEvent
-    stopRuntimeSync()
-  })
+  return writingProcess.stop()
 }
 
 function getActiveWritingBookId() {

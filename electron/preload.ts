@@ -158,8 +158,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.removeListener('process-exited', handler)
   },
   onSnapshotUpdate: (callback: (data: any) => void) => {
-    ipcRenderer.on('snapshot-update', (_event, data) => callback(data))
-    return () => ipcRenderer.removeListener('snapshot-update', callback)
+    const handler = (_event: any, data: any) => callback(data)
+    ipcRenderer.on('snapshot-update', handler)
+    return () => ipcRenderer.removeListener('snapshot-update', handler)
   },
   onStreamOutput: (callback: (data: string) => void) => {
     const handler = (_event: any, data: string) => callback(data)
