@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** 编译�?GUI 分发的内部创作引擎�?*/
+/** 编译用于 GUI 分发的内部创作引擎。 */
 const { execFileSync } = require('child_process')
 const { chmodSync, existsSync, mkdirSync } = require('fs')
 const { dirname, join } = require('path')

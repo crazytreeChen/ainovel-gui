@@ -22,14 +22,43 @@ export function mixinEntities(proto: any) {
     const ins = this.database.prepare('INSERT INTO cast_entries (book_id, name, aliases, brief_role, first_seen, last_seen, appearance_count, appearance_chapters, promoted) VALUES (?,?,?,?,?,?,?,?,?)')
     const tx = this.database.transaction(() => {
       del.run(bookId)
-      for (const e of entries || []) ins.run(bookId, e.name, JSON.stringify(e.aliases || []), e.brief_role || '', e.first_seen || e.first_seen_chapter || 0, e.last_seen || e.last_seen_chapter || 0, e.appearance_count || 0, JSON.stringify(e.appearance_chapters || []), e.promoted ? 1 : 0)
+      for (const e of entries || []) {
+        const aliases = Array.isArray(e.aliases) ? e.aliases : []
+        const appearanceChapters = Array.isArray(e.appearanceChapters)
+          ? e.appearanceChapters
+          : Array.isArray(e.appearance_chapters) ? e.appearance_chapters : []
+        const briefRole = e.briefRole ?? e.brief_role ?? ''
+        const firstSeen = e.firstSeenChapter ?? e.first_seen_chapter ?? e.first_seen ?? 0
+        const lastSeen = e.lastSeenChapter ?? e.last_seen_chapter ?? e.last_seen ?? 0
+        const appearanceCount = e.appearanceCount ?? e.appearance_count ?? appearanceChapters.length
+        ins.run(bookId, e.name, JSON.stringify(aliases), briefRole, firstSeen, lastSeen, appearanceCount, JSON.stringify(appearanceChapters), e.promoted ? 1 : 0)
+      }
     })
     tx()
   }
 
   proto.getCastEntries = function (bookId: string) {
     const rows = this.database.prepare('SELECT * FROM cast_entries WHERE book_id = ? ORDER BY appearance_count DESC').all(bookId)
-    return rows.map((r: any) => ({ ...r, aliases: typeof r.aliases === 'string' ? JSON.parse(r.aliases) : r.aliases, appearance_chapters: typeof r.appearance_chapters === 'string' ? JSON.parse(r.appearance_chapters) : r.appearance_chapters, promoted: !!r.promoted }))
+    const parseList = (value: any) => {
+      if (Array.isArray(value)) return value
+      try {
+        const parsed = JSON.parse(value || '[]')
+        return Array.isArray(parsed) ? parsed : []
+      } catch { return [] }
+    }
+    return rows.map((r: any) => {
+      const appearanceChapters = parseList(r.appearance_chapters)
+      return {
+        name: r.name || '',
+        aliases: parseList(r.aliases),
+        briefRole: r.brief_role || '',
+        firstSeenChapter: r.first_seen || 0,
+        lastSeenChapter: r.last_seen || 0,
+        appearanceCount: r.appearance_count || appearanceChapters.length,
+        appearanceChapters,
+        promoted: !!r.promoted,
+      }
+    })
   }
 
   proto.saveTimelineEvents = function (bookId: string, events: any[]) {
@@ -82,12 +111,10 @@ export function mixinEntities(proto: any) {
   proto.getRelationshipEntries = function (bookId: string) {
     const rows = this.database.prepare('SELECT * FROM relationship_entries WHERE book_id = ? ORDER BY chapter').all(bookId)
     return rows.map((r: any) => ({
-      id: r.id,
-      characterA: r.character_a,
-      characterB: r.character_b,
+      characterA: r.character_a || '',
+      characterB: r.character_b || '',
       relation: r.relation || '',
       chapter: r.chapter || 0,
-      bookId: r.book_id,
     }))
   }
 

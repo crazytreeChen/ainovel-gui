@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import ProviderEditPanel from '@/components/models/ProviderEditPanel'
 import RoleAssignment from '@/components/models/RoleAssignment'
+import { isLocalProviderUrl } from '@/lib/utils/providerUrl'
 
 export type ProtocolType = 'openai' | 'anthropic'
 
@@ -134,7 +135,7 @@ export default function ModelsPage() {
 
   async function doFetch(key: string) {
     const item = itemByKey(key)
-    if (!item || !item.apiKey.trim() || fetching) return
+    if (!item || fetching || (!item.apiKey.trim() && !isLocalProviderUrl(item.baseUrl))) return
     setFetching(key); setFetchErr(null)
     try {
       if (!window.electronAPI) throw new Error('桌面服务不可用，请在 Electron 应用中操作')
@@ -167,7 +168,7 @@ export default function ModelsPage() {
       // 更新 UI 中有 key 的项；明确清空 key 的项从配置删除
       const uiKeys = new Set(all.map(p => p.key))
       for (const p of all) {
-        if (!p.apiKey) {
+        if (!p.apiKey && !isLocalProviderUrl(p.baseUrl)) {
           if (providersCfg[p.key]) delete providersCfg[p.key]
           continue
         }
@@ -191,7 +192,7 @@ export default function ModelsPage() {
       }
 
       const active = itemByKey(enabled)
-      if (!enabled || !active?.apiKey) {
+      if (!enabled || !active || (!active.apiKey && !isLocalProviderUrl(active.baseUrl))) {
         setSaveMsg('请先选择并配置启用的 Provider')
         setSaving(false)
         return

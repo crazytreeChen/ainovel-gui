@@ -13,6 +13,15 @@ import (
 // ProgressStore 管理创作进度状态。
 type ProgressStore struct{ io *IO }
 
+type FoundationProgressUpdate struct {
+	NovelName     string
+	Phase         domain.Phase
+	TotalChapters *int
+	Layered       *bool
+	CurrentVolume *int
+	CurrentArc    *int
+}
+
 func NewProgressStore(io *IO) *ProgressStore { return &ProgressStore{io: io} }
 
 // Load 读取 meta/progress.json。不存在时返回 nil。
@@ -50,6 +59,42 @@ func (s *ProgressStore) Init(novelName string, totalChapters int) error {
 		NovelName:     novelName,
 		Phase:         domain.PhaseInit,
 		TotalChapters: totalChapters,
+	})
+}
+
+// ApplyFoundationUpdate 原子写入一次基础设定调用涉及的所有进度字段。
+// 字段验证和状态转换先完成，避免多个独立写入形成“半成功”进度。
+func (s *ProgressStore) ApplyFoundationUpdate(update FoundationProgressUpdate) error {
+	return s.io.WithWriteLock(func() error {
+		p, err := s.loadUnlocked()
+		if err != nil {
+			return err
+		}
+		if p == nil {
+			p = &domain.Progress{}
+		}
+		if update.Phase != "" {
+			if err := domain.ValidatePhaseTransition(p.Phase, update.Phase); err != nil {
+				return err
+			}
+			p.Phase = update.Phase
+		}
+		if name := strings.TrimSpace(update.NovelName); name != "" {
+			p.NovelName = name
+		}
+		if update.TotalChapters != nil {
+			p.TotalChapters = *update.TotalChapters
+		}
+		if update.Layered != nil {
+			p.Layered = *update.Layered
+		}
+		if update.CurrentVolume != nil {
+			p.CurrentVolume = *update.CurrentVolume
+		}
+		if update.CurrentArc != nil {
+			p.CurrentArc = *update.CurrentArc
+		}
+		return s.saveUnlocked(p)
 	})
 }
 

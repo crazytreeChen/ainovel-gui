@@ -1,20 +1,20 @@
 {
   "version": "0.6.6",
-  "release_notes": "## v0.6.6 更新内容\n\n### 安全与稳定性\n- 加强 Provider IPv6 本地地址识别，避免压缩与展开格式绕过校验\n- 修复导出文件名中的路径字符及 Windows 保留名称问题\n- 完整项目重复导出时生成新目录，避免清空已有导出内容",
-  "release_date": "2026-07-06",
+  "release_notes": "## v0.6.6 更新内容\n\n### 安全与稳定性\n- 加固 Provider 请求校验：公网地址强制 HTTPS，本地/内网 Provider 继续支持 HTTP/HTTPS，并保留本机 Ollama 等本地配置\n- 修复数据库迁移缺少事务与 chapter_audits.content_hash 字段漂移问题\n- 加固工作区路径、章节/大纲 IPC 参数与 Provider 返回值校验\n- 加固更新下载、备份恢复与导出流程，避免路径越界和数据覆盖\n- 修复删除/导入书籍失败时的目录清理与书籍状态保留问题\n- 加强 Provider IPv6 本地地址识别，避免压缩与展开格式绕过校验\n- 修复导出文件名中的路径字符及 Windows 保留名称问题\n- 完整项目重复导出时生成新目录，避免清空已有导出内容",
+  "release_date": "2026-12-23",
   "downloads": {
     "mac-arm64": {
-      "url": "https://github.com/crazytreeChen/ainovel-gui/releases/download/v0.6.4/AINovel-0.6.4-mac-arm64.dmg",
+      "url": "https://github.com/crazytreeChen/ainovel-gui/releases/download/v0.6.6/AINovel-0.6.6-mac-arm64.dmg",
       "size": 0,
       "sha256": ""
     },
     "win-x64": {
-      "url": "https://github.com/crazytreeChen/ainovel-gui/releases/download/v0.6.4/AINovel-0.6.4-win-x64.exe",
+      "url": "https://github.com/crazytreeChen/ainovel-gui/releases/download/v0.6.6/AINovel-0.6.6-win-x64.exe",
       "size": 0,
       "sha256": ""
     },
     "mac-arm64-zip": {
-      "url": "https://github.com/crazytreeChen/ainovel-gui/releases/download/v0.6.4/AINovel-0.6.4-mac-arm64.zip",
+      "url": "https://github.com/crazytreeChen/ainovel-gui/releases/download/v0.6.6/AINovel-0.6.6-mac-arm64.zip",
       "size": 0,
       "sha256": ""
     }

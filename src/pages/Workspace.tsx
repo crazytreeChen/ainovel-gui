@@ -62,7 +62,7 @@ export default function Workspace() {
       }
       // 失败时 store 已 toast 真实错误
     } catch (e: any) {
-      showToast('恢复创作失败: ' + e.message, 'error')
+      showToast('恢复创作失败: ' + (e?.message || e), 'error')
     }
     setConfirming(false)
   }, [id, confirming, confirmContinueWriting])
@@ -85,8 +85,12 @@ export default function Workspace() {
       // 再次确认仍在同一本书
       if (useAppStore.getState().activeBookId !== id) return
       const snap = useAppStore.getState().snapshot
+      if (snap.runId) useWritingStore.getState().beginStreamRun(snap.runId)
       if (snap.isRunning) setMode('running')
       else if (mode === 'running' || mode === 'welcome') setMode('idle')
+    }).catch((e: any) => {
+      if (useAppStore.getState().activeBookId !== id) return
+      showToast('加载书籍状态失败: ' + (e?.message || e), 'error')
     })
   }, [id, setActiveBookId, clearStreamOutput, refreshSnapshot, refreshEvents, refreshChapters, setMode]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -114,8 +118,8 @@ export default function Workspace() {
   }
 
   const handleStop = async () => {
-    await stopWriting()
-    showToast('创作已停止', 'info')
+    const ok = await stopWriting()
+    if (ok) showToast('创作已停止', 'info')
   }
 
   const processAlive = snapshot.runtimeState === 'running'

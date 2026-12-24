@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/crazytreeChen/ainovel-engine/internal/bootstrap"
+	"github.com/crazytreeChen/ainovel-engine/internal/netguard"
 )
 
 const fetchModelsTimeout = 15 * time.Second
@@ -95,6 +96,11 @@ func (h *Host) fetchSingleProviderModelsLocked(providerName string) ([]string, e
 		url = baseURL + "/v1/models"
 	}
 
+	validatedURL, err := netguard.ValidateProviderURL(url)
+	if err != nil {
+		return nil, fmt.Errorf("provider %q 的 base_url 不安全: %w", providerName, err)
+	}
+	url = validatedURL.String()
 	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
 		return nil, fmt.Errorf("构造请求失败: %w", err)
@@ -104,7 +110,7 @@ func (h *Host) fetchSingleProviderModelsLocked(providerName string) ([]string, e
 		req.Header.Set("Authorization", "Bearer "+pc.APIKey)
 	}
 
-	client := &http.Client{Timeout: fetchModelsTimeout}
+	client := netguard.NewProviderClient(fetchModelsTimeout)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("请求 %s 失败: %w", url, err)

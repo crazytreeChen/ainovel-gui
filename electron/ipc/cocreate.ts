@@ -8,6 +8,7 @@ export {}
  */
 const { state, getDB, GUI_DATA_DIR, home } = require('../context')
 const { createLogger } = require('../logger')
+const { validateBookId, validatePath } = require('../path-validator')
 const { join } = require('path')
 const { existsSync, readFileSync } = require('fs')
 
@@ -63,13 +64,20 @@ function readJsonSafe(path: string): any | null {
   }
 }
 
-function resolveBookDir(bookId: string): string {
+function resolveBookDir(bookId: string): string | null {
   if (bookId) {
     try {
+      validateBookId(bookId)
+    } catch {
+      return null
+    }
+    try {
       const book = getDB().getBook(bookId)
-      if (book?.workspace_dir) return book.workspace_dir
-    } catch {}
-    return join(home, '.ainovel-gui', 'books', bookId)
+      if (book?.workspace_dir) return validatePath(book.workspace_dir)
+    } catch (e: any) {
+      log.warn('resolveBookDir:workspace', e?.message || e)
+    }
+    return join(GUI_DATA_DIR, 'books', bookId)
   }
   return state.outputDir || join(GUI_DATA_DIR, 'books', 'default')
 }
@@ -99,9 +107,10 @@ function buildStoryStateSummary(bookId: string): string {
     }
   } catch {}
 
-  const progress =
+  const progress = dir ? (
     readJsonSafe(join(dir, 'output', 'novel', 'meta', 'progress.json')) ||
     readJsonSafe(join(dir, 'meta', 'progress.json'))
+  ) : null
   if (progress) {
     const name = String(progress.novel_name || progress.novelName || '').trim()
     if (name) {
@@ -459,9 +468,11 @@ function loadProvider(): { apiUrl: string; apiKey: string; model: string; provid
   const model = cfg.model || ''
   if (!providerKey || !model) return { error: '未配置写作 Provider/Model' }
   const provider = cfg.providers?.[providerKey]
-  if (!provider?.api_key) return { error: `Provider "${providerKey}" 未设置 API Key` }
-  const baseUrl = String(provider.base_url || '').replace(/\/+$/, '')
+  const baseUrl = String(provider?.base_url || '').replace(/\/+$/, '')
   if (!baseUrl) return { error: 'Provider base_url 为空' }
+  const { validateProviderUrl, isLocalProviderUrl } = require('../provider-service')
+  if (!validateProviderUrl(baseUrl)) return { error: 'Provider URL 无效：公网地址需使用 HTTPS，本地或内网地址可使用 HTTP' }
+  if (!provider?.api_key && !isLocalProviderUrl(baseUrl)) return { error: `Provider "${providerKey}" 未设置 API Key` }
   // 与 batch-audit 一致：base_url 后直接拼 /chat/completions
   // 你的配置通常已是 .../v1
   const apiUrl = baseUrl.includes('/chat/completions')
@@ -469,7 +480,7 @@ function loadProvider(): { apiUrl: string; apiKey: string; model: string; provid
     : `${baseUrl}/chat/completions`
   return {
     apiUrl,
-    apiKey: provider.api_key,
+    apiKey: provider.api_key || '',
     model,
     providerKey,
   }
@@ -512,19 +523,23 @@ function looksLikeProtocolMetaThinking(text: string): boolean {
 async function callChat(messages: { role: string; content: string }[]): Promise<string> {
   const p = loadProvider()
   if ('error' in p) throw new Error(p.error)
+  const { validateProviderUrlResolved, providerFetch } = require('../provider-service')
+  const remoteUrl = await validateProviderUrlResolved(p.apiUrl)
+  if (!remoteUrl) throw new Error('Provider URL 无效：公网地址需使用 HTTPS，本地或内网地址可使用 HTTP')
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+  if (p.apiKey) headers['Authorization'] = `Bearer ${p.apiKey}`
   const body = {
     model: p.model,
     messages,
     temperature: 0.7,
     stream: false,
   }
-  const resp = await fetch(p.apiUrl, {
+  const resp = await providerFetch(remoteUrl.toString(), {
     method: 'POST',
-    headers: {
-      Authorization: `Bearer ${p.apiKey}`,
-      'Content-Type': 'application/json',
-    },
+    headers,
     body: JSON.stringify(body),
+    redirect: 'error',
+    signal: AbortSignal.timeout(120000),
   })
   if (!resp.ok) {
     const t = await resp.text().catch(() => '')

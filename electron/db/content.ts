@@ -76,7 +76,7 @@ export function mixinContent(proto: any) {
     const ins = this.database.prepare('INSERT INTO world_rules (book_id, category, rule_text, boundary) VALUES (?,?,?,?)')
     const tx = this.database.transaction(() => {
       del.run(bookId)
-      for (const r of rules || []) ins.run(bookId, r.category || '', r.rule_text || r.rule || '', r.boundary || '')
+      for (const r of rules || []) ins.run(bookId, r.category || '', r.rule_text ?? r.ruleText ?? r.rule ?? '', r.boundary || '')
     })
     tx()
   }
@@ -125,7 +125,10 @@ export function mixinContent(proto: any) {
     const ins = this.database.prepare('INSERT INTO summaries (book_id, type, ref_key, summary, characters, key_events) VALUES (?,?,?,?,?,?)')
     const tx = this.database.transaction(() => {
       del.run(bookId)
-      for (const s of summaries || []) ins.run(bookId, s.type, s.ref_key, s.summary || '', JSON.stringify(s.characters || []), JSON.stringify(s.key_events || []))
+      for (const s of summaries || []) {
+        const refKey = s.ref_key ?? s.refKey ?? (s.chapter ? String(s.chapter) : '')
+        ins.run(bookId, s.type, refKey, s.summary || '', JSON.stringify(s.characters || []), JSON.stringify(s.key_events ?? s.keyEvents ?? []))
+      }
     })
     tx()
   }

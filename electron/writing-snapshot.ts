@@ -32,6 +32,7 @@ function createSnapshotHandler() {
     const isAlive = state.ainovelProcess !== null && state.ainovelProcess.exitCode === null && activeBookId === state.activeWritingBookId
     snap.runtimeState = isAlive ? 'running' : 'idle'
     snap.isRunning = isAlive
+    snap.runId = isAlive ? state.activeWritingRunId || '' : ''
     try {
       if (activeBook) {
         snap.novelName = activeBook.name || ''; snap.style = activeBook.style || ''
@@ -261,7 +262,7 @@ function fillFallbackData(snap: any, bookId: string) {
 
 function createEmptySnapshot() {
   return {
-    novelName: '', provider: '', modelName: '', style: '', phase: '', flow: '', runtimeState: 'idle',
+    novelName: '', provider: '', modelName: '', style: '', phase: '', flow: '', runId: '', runtimeState: 'idle',
     isRunning: false, completedCount: 0, totalChapters: 0, totalWordCount: 0, inProgressChapter: 0,
     currentChapter: 0, pendingRewrites: [], rewriteReason: '', layered: false, currentVolumeArc: '',
     premise: '', outline: [], totalOutlineCount: 0, characters: [], compassDirection: '', compassScale: '',

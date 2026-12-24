@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react'
 import ImageViewer from './ImageViewer'
+import { showToast } from './Toast'
 
 interface BookCoverProps {
   bookId: string
@@ -26,21 +27,28 @@ export default function BookCover({ bookId, size = 'medium', editable, onCoverCh
 
   async function loadCover() {
     if (!window.electronAPI) return
-    const data = await window.electronAPI.getBookCover(bookId)
-    setCoverData(data)
+    try {
+      const data = await window.electronAPI.getBookCover(bookId)
+      setCoverData(data)
+    } catch (e) {
+      console.error('[cover] load failed:', e)
+    }
   }
 
   async function handleSelect() {
     if (!window.electronAPI || !editable) return
-    const path = await window.electronAPI.selectCoverImage()
-    if (!path) return
-    const ok = await window.electronAPI.saveBookCover(bookId, path)
-    if (ok === true) {
-      await loadCover()
-      onCoverChange?.()
-    } else if (typeof ok === 'string') {
-      // TODO: convert to toast notification for user-facing error feedback
-      console.error('[cover] error:', ok)
+    try {
+      const path = await window.electronAPI.selectCoverImage()
+      if (!path) return
+      const ok = await window.electronAPI.saveBookCover(bookId, path)
+      if (ok === true) {
+        await loadCover()
+        onCoverChange?.()
+      } else {
+        showToast(typeof ok === 'string' ? ok : '封面保存失败', 'error')
+      }
+    } catch (e: any) {
+      showToast('封面保存失败: ' + (e?.message || e), 'error')
     }
   }
 

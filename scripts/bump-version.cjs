@@ -15,7 +15,7 @@
  *   fix / perf / refactor → patch
  *   docs / chore / test / style / ci / types / build → 不触发 bump
  *
- * 执行后自动同步版本号到 download.json 和 electron/ipc/system.ts
+ * 执行后自动同步版本号到 download.json 和 package-lock.json
  */
 
 const { execSync } = require('child_process')
@@ -252,7 +252,7 @@ function main() {
   if (DRY_RUN) {
     warn('*** DRY RUN 模式 - 不会修改任何文件 ***')
     warn(`  将会: package.json version → ${newVersion}`)
-    warn('  将会: 同步 download.json / electron/ipc/system.ts')
+    warn('  将会: 同步 download.json / package-lock.json')
     console.log('')
     return
   }
@@ -263,12 +263,12 @@ function main() {
 
   // 同步版本号
   syncVersion()
-  ok(`版本号已同步到 download.json / electron/ipc/system.ts`)
+  ok(`版本号已同步到 download.json / package-lock.json`)
 
   console.log('')
   console.log(`${GREEN}${BOLD}✅ 版本号迭代完成${RESET}`)
   console.log(`  接下来可以提交并发布:`)
-  console.log(`    git add package.json download.json electron/ipc/system.ts`)
+  console.log(`    git add package.json package-lock.json download.json`)
   console.log(`    git commit -m "chore: bump version to ${newVersion}"`)
   console.log(`    git tag v${newVersion}`)
   console.log(`    npm run release`)

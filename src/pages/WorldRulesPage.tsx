@@ -1,5 +1,4 @@
 import { useState, useEffect } from 'react'
-import { useNavigate } from 'react-router-dom'
 import BookNavSidebar from '@/components/BookNavSidebar'
 import { useBookId } from '@/hooks/useBookId'
 import BackButton from '@/components/BackButton'
@@ -10,12 +9,12 @@ interface WorldRule {
 
 export default function WorldRulesPage() {
   const id = useBookId()
-  const navigate = useNavigate()
   const [tab, setTab] = useState<'world' | 'style'>('world')
   const [worldRules, setWorldRules] = useState<WorldRule[]>([])
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
-  const [statusMsg, setStatusMsg] = useState('')
+  const [error, setError] = useState('')
+  const [statusMsg, setStatusMsg] = useState<{ ok: boolean; msg: string } | null>(null)
   const [styleRules, setStyleRules] = useState<{ prose: string[]; dialogue: (string | { name: string; rules: string[] })[]; taboos: string[] }>({ prose: [], dialogue: [], taboos: [] })
 
   const [newCategory, setNewCategory] = useState('')
@@ -25,36 +24,58 @@ export default function WorldRulesPage() {
   const [newDialogue, setNewDialogue] = useState('')
   const [newTaboo, setNewTaboo] = useState('')
 
-  useEffect(() => { loadData() }, [id])
+  useEffect(() => { void loadData() }, [id])
 
   async function loadData() {
-    if (!id || !window.electronAPI) return
+    if (!id || !window.electronAPI) { setLoading(false); return }
     setLoading(true)
-    const [world, style] = await Promise.all([
-      window.electronAPI.getWorldRules(id),
-      window.electronAPI.getStyleRules(id),
-    ])
-    setWorldRules(world || [])
-    if (style) setStyleRules({ prose: style.prose || [], dialogue: style.dialogue || [], taboos: style.taboos || [] })
-    setLoading(false)
+    setError('')
+    try {
+      const [world, style] = await Promise.all([
+        window.electronAPI.getWorldRules(id),
+        window.electronAPI.getStyleRules(id),
+      ])
+      setWorldRules(Array.isArray(world) ? world : [])
+      if (style) {
+        setStyleRules({
+          prose: Array.isArray(style.prose) ? style.prose : [],
+          dialogue: Array.isArray(style.dialogue) ? style.dialogue : [],
+          taboos: Array.isArray(style.taboos) ? style.taboos : [],
+        })
+      }
+    } catch (e: any) {
+      setError(e?.message || '加载世界观规则失败')
+    } finally {
+      setLoading(false)
+    }
   }
 
   async function handleSaveWorld() {
-    if (!id || !window.electronAPI) return
+    if (!id || !window.electronAPI || saving) return
     setSaving(true)
-    const ok = await window.electronAPI.saveWorldRules(id, worldRules)
-    setSaving(false)
-    setStatusMsg(ok ? '已保存' : '保存失败')
-    setTimeout(() => setStatusMsg(''), 2000)
+    setStatusMsg(null)
+    try {
+      const ok = await window.electronAPI.saveWorldRules(id, worldRules)
+      setStatusMsg({ ok, msg: ok ? '已保存' : '保存失败' })
+    } catch (e: any) {
+      setStatusMsg({ ok: false, msg: '保存失败: ' + (e?.message || e) })
+    } finally {
+      setSaving(false)
+    }
   }
 
   async function handleSaveStyle() {
-    if (!id || !window.electronAPI) return
+    if (!id || !window.electronAPI || saving) return
     setSaving(true)
-    const ok = await window.electronAPI.saveStyleRules(id, styleRules)
-    setSaving(false)
-    setStatusMsg(ok ? '已保存' : '保存失败')
-    setTimeout(() => setStatusMsg(''), 2000)
+    setStatusMsg(null)
+    try {
+      const ok = await window.electronAPI.saveStyleRules(id, styleRules)
+      setStatusMsg({ ok, msg: ok ? '已保存' : '保存失败' })
+    } catch (e: any) {
+      setStatusMsg({ ok: false, msg: '保存失败: ' + (e?.message || e) })
+    } finally {
+      setSaving(false)
+    }
   }
 
   function addWorldRule() {
@@ -83,12 +104,19 @@ export default function WorldRulesPage() {
           <BackButton to={`/books/${id}/intro`} />
           <h2 className="mono text-accent m-0 text-lg">世界观与风格规则</h2>
           <div className="ml-auto flex-row items-center gap-8">
-            {statusMsg && <span className="text-success text-sm">{statusMsg}</span>}
+            {statusMsg && <span className={`${statusMsg.ok ? 'text-success' : 'text-error'} text-sm`}>{statusMsg.msg}</span>}
             <button className="welcome-mode-btn active" onClick={tab === 'world' ? handleSaveWorld : handleSaveStyle} disabled={saving}>
               {saving ? '保存中...' : '保存'}
             </button>
           </div>
         </div>
+
+        {error && (
+          <div className="card mb-12 flex-row items-center gap-12" style={{ borderColor: 'var(--color-error)' }}>
+            <span className="text-error text-sm flex-1">加载失败：{error}</span>
+            <button className="welcome-mode-btn text-xs" onClick={() => void loadData()}>重试</button>
+          </div>
+        )}
 
         <div className="flex-row gap-8 mb-12 flex-shrink-0">
           <button className={`welcome-mode-btn text-xs ${tab === 'world' ? 'active' : ''}`} onClick={() => setTab('world')}>世界观 ({worldRules.length})</button>
@@ -98,7 +126,7 @@ export default function WorldRulesPage() {
         {tab === 'world' && (
           <div className="flex-1 scroll-y">
             <div className="card mb-12">
-              <div className="sidebar-section-header text-sm mb-8">添加上世界观规则</div>
+              <div className="sidebar-section-header text-sm mb-8">添加世界观规则</div>
               <div className="flex-row gap-8 mb-8">
                 <input value={newCategory} onChange={e => setNewCategory(e.target.value)} placeholder="分类（如：魔法体系、社会结构）"
                   className="input-field text-sm" style={{ flex: 1 }} />

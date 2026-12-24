@@ -26,6 +26,7 @@ describe('createPlanningSync', () => {
       arcs: [{ index: 2, title: '起因', chapters: [{ chapter: 7, title: '雨夜来客' }] }],
     }]))
     const db = {
+      getConfig: () => null,
       saveVolumes: vi.fn(), saveArcs: vi.fn(), saveArcChapters: vi.fn(),
     }
     const sync = createPlanningSync({ info: vi.fn(), debug: vi.fn() })
@@ -46,7 +47,7 @@ describe('createPlanningSync', () => {
     const secondBook = createBookDir()
     writeFileSync(join(firstBook, 'outline.json'), JSON.stringify([{ chapter: 1, title: 'A' }]))
     writeFileSync(join(secondBook, 'outline.json'), JSON.stringify([{ chapter: 1, title: 'B' }]))
-    const db = { saveOutlineEntries: vi.fn() }
+    const db = { getConfig: () => null, saveOutlineEntries: vi.fn() }
     const sync = createPlanningSync({ info: vi.fn(), debug: vi.fn() })
 
     sync.sync(firstBook, db, 'book-1')
@@ -55,5 +56,17 @@ describe('createPlanningSync', () => {
 
     expect(db.saveOutlineEntries).toHaveBeenCalledTimes(2)
     expect(sync.lookupTitle(1)).toBe('')
+  })
+
+  it('does not import an outdated outline while the GUI mirror is pending', () => {
+    const dir = createBookDir()
+    writeFileSync(join(dir, 'outline.json'), JSON.stringify([{ chapter: 1, title: '旧标题' }]))
+    const db = { getConfig: vi.fn().mockReturnValue(['outline']), saveOutlineEntries: vi.fn() }
+    const sync = createPlanningSync({ info: vi.fn(), debug: vi.fn() })
+    sync.sync(dir, db, 'book-1')
+    expect(db.saveOutlineEntries).not.toHaveBeenCalled()
+    db.getConfig.mockReturnValue(null)
+    sync.sync(dir, db, 'book-1')
+    expect(db.saveOutlineEntries).toHaveBeenCalledOnce()
   })
 })

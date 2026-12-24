@@ -94,6 +94,7 @@ export default function ReviewsPage() {
   const [audits, setAudits] = useState<ChapterAuditItem[]>([])
   const [chapters, setChapters] = useState<{ num: number; title: string; wordCount: number }[]>([])
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
   const [selectedIdx, setSelectedIdx] = useState(0)
   const [auditing, setAuditing] = useState(false)
   const [auditProgress, setAuditProgress] = useState<AuditProgress | null>(null)
@@ -119,23 +120,29 @@ export default function ReviewsPage() {
     return () => { clearInterval(timer); auditStartRef.current = 0 }
   }, [auditing])
 
-  useEffect(() => { loadData() }, [id])
+  useEffect(() => { void loadData() }, [id])
 
   async function loadData() {
-    if (!id || !window.electronAPI) return
+    if (!id || !window.electronAPI) { setLoading(false); return }
     setLoading(true)
-    const [auditData, chapterData] = await Promise.all([
-      window.electronAPI.getBookAudits(id),
-      window.electronAPI.getBookChapters(id),
-    ])
-    const normalizedAudits = auditData || []
-    setAudits(normalizedAudits)
-    setChapters(chapterData || [])
-    const stale = await findStaleFixCandidates(normalizedAudits)
-    setStaleChapters(stale)
-    setSelectedFixChapters(getFixCandidates(normalizedAudits).filter(a => !stale.includes(a.chapter)).map(a => a.chapter))
-    setSelectedIdx(0)
-    setLoading(false)
+    setLoadError('')
+    try {
+      const [auditData, chapterData] = await Promise.all([
+        window.electronAPI.getBookAudits(id),
+        window.electronAPI.getBookChapters(id),
+      ])
+      const normalizedAudits = auditData || []
+      setAudits(normalizedAudits)
+      setChapters(chapterData || [])
+      const stale = await findStaleFixCandidates(normalizedAudits)
+      setStaleChapters(stale)
+      setSelectedFixChapters(getFixCandidates(normalizedAudits).filter(a => !stale.includes(a.chapter)).map(a => a.chapter))
+      setSelectedIdx(0)
+    } catch (e: any) {
+      setLoadError(e?.message || '加载审查数据失败')
+    } finally {
+      setLoading(false)
+    }
   }
 
   async function findStaleFixCandidates(auditData: ChapterAuditItem[]) {
@@ -260,8 +267,12 @@ export default function ReviewsPage() {
 
   async function handleCancelAudit() {
     if (!window.electronAPI) return
-    const ok = await window.electronAPI.cancelAudit()
-    showToast(ok ? '已请求停止审查' : '停止审查失败', ok ? 'info' : 'error')
+    try {
+      const ok = await window.electronAPI.cancelAudit()
+      showToast(ok ? '已请求停止审查' : '停止审查失败', ok ? 'info' : 'error')
+    } catch (e: any) {
+      showToast('停止审查失败: ' + (e?.message || e), 'error')
+    }
   }
 
   async function handleApplyFixes() {
@@ -289,7 +300,13 @@ export default function ReviewsPage() {
       details,
     })
     if (!confirmed) return
-    const result = await window.electronAPI.batchApplyFixes(id, candidates.map(a => a.chapter))
+    let result: ApplyFixResult & { success?: boolean; error?: string }
+    try {
+      result = await window.electronAPI.batchApplyFixes(id, candidates.map(a => a.chapter))
+    } catch (e: any) {
+      showToast('应用修复失败: ' + (e?.message || e), 'error')
+      return
+    }
     if (!result.success) showToast('应用修复失败: ' + (result.error || '未知错误'), 'error')
     else {
       setLastApplyResult(result)
@@ -311,6 +328,12 @@ export default function ReviewsPage() {
         </div>
 
         <div className="flex-1 scroll-y" style={{ minHeight: 0, paddingRight: 4 }}>
+        {loadError && (
+          <div className="card mb-12 flex-row items-center gap-12" style={{ borderColor: 'var(--color-error)' }}>
+            <span className="text-error text-sm flex-1">加载失败：{loadError}</span>
+            <button className="welcome-mode-btn text-xs" onClick={() => void loadData()}>重试</button>
+          </div>
+        )}
         <div className="card mb-16 flex-shrink-0" style={{ padding: 16 }}>
           <div className="flex-row items-center justify-between gap-12 flex-wrap">
             <div className="flex-row items-center gap-8 flex-wrap">

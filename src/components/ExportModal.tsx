@@ -25,10 +25,22 @@ export default function ExportModal({ onClose, id: propId }: ExportModalProps) {
   const [output, setOutput] = useState('')
   const [includeMetadata, setIncludeMetadata] = useState(false)
   const [chapterRange, setChapterRange] = useState('all')
+  const [customFrom, setCustomFrom] = useState('1')
+  const [customTo, setCustomTo] = useState('10')
 
   async function handleExport() {
     const bookId = propId
     if (!bookId) return
+    let rangeValue = chapterRange
+    if (chapterRange === 'custom') {
+      const from = parseInt(customFrom, 10)
+      const to = parseInt(customTo, 10)
+      if (!Number.isFinite(from) || !Number.isFinite(to) || from < 1 || to < from) {
+        setOutput('导出失败: 请输入有效的章节范围（起始章节不能大于结束章节）')
+        return
+      }
+      rangeValue = `${from}-${to}`
+    }
     setRunning(true)
     setOutput('')
     const opt = EXPORT_FORMATS.find(f => f.key === selected)
@@ -36,7 +48,7 @@ export default function ExportModal({ onClose, id: propId }: ExportModalProps) {
 
     let args = opt.args
     if (includeMetadata) args += ' /metadata'
-    if (chapterRange !== 'all') args += ` /chapters ${chapterRange}`
+    if (rangeValue !== 'all') args += ` /chapters ${rangeValue}`
 
     try {
       const api = window.electronAPI
@@ -92,6 +104,19 @@ export default function ExportModal({ onClose, id: propId }: ExportModalProps) {
                 <option value="21-50">21-50 章</option>
                 <option value="custom">自定义...</option>
               </select>
+              {chapterRange === 'custom' && (
+                <span className="flex-row items-center gap-4">
+                  <span className="text-dim">第</span>
+                  <input type="number" min={1} value={customFrom}
+                    onChange={e => setCustomFrom(e.target.value)}
+                    className="input-field" style={{ width: 64, padding: '4px 6px' }} />
+                  <span className="text-dim">至</span>
+                  <input type="number" min={1} value={customTo}
+                    onChange={e => setCustomTo(e.target.value)}
+                    className="input-field" style={{ width: 64, padding: '4px 6px' }} />
+                  <span className="text-dim">章</span>
+                </span>
+              )}
             </div>
           </div>
         </div>

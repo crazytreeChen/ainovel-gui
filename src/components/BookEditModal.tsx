@@ -48,15 +48,19 @@ export default function BookEditModal({
     setGeneratingCover(true); setGenError('')
     try {
       const result = await window.electronAPI.generateImage('', '', genCoverPrompt.trim(), { size: '1024x1024' })
-      if (result.error) { setGenError('生成失败: ' + result.error) }
-      else if (result.image) {
+      if (result.error) { setGenError('生成失败: ' + result.error); return }
+      if (result.image) {
         // 保存生成的图片为封面
-        await window.electronAPI.saveBookCover(book.id, result.image)
+        const saved = await window.electronAPI.saveBookCover(book.id, result.image)
+        if (saved !== true) {
+          setGenError(typeof saved === 'string' ? saved : '封面保存失败')
+          return
+        }
         onCoverRegenerated?.()
         setShowGenCover(false)
       }
-    } catch (e: any) { setGenError(e.message || '生成失败') }
-    setGeneratingCover(false)
+    } catch (e: any) { setGenError(e?.message || '生成失败') }
+    finally { setGeneratingCover(false) }
   }
   return (
     <div className="modal-overlay" onClick={onClose}>

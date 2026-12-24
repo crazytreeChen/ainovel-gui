@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/crazytreeChen/ainovel-engine/internal/netguard"
 )
 
 const (
@@ -136,7 +138,7 @@ func saveCache(models []ModelEntry, cacheDir string) {
 }
 
 func fetchModels() ([]ModelEntry, error) {
-	client := &http.Client{Timeout: fetchTimeout}
+	client := netguard.NewClient(fetchTimeout)
 	resp, err := client.Get(openRouterURL)
 	if err != nil {
 		return nil, err

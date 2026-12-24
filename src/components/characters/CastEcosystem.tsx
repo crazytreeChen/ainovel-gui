@@ -40,12 +40,12 @@ export default function CastEcosystem({ chars, cast, relations }: CastEcosystemP
 
   const charRels: Record<string, { target: string; count: number }[]> = {}
   for (const r of relations) {
-    if (!charRels[r.character_a]) charRels[r.character_a] = []
-    if (!charRels[r.character_b]) charRels[r.character_b] = []
-    const e1 = charRels[r.character_a].find(e => e.target === r.character_b)
-    if (e1) e1.count++; else charRels[r.character_a].push({ target: r.character_b, count: 1 })
-    const e2 = charRels[r.character_b].find(e => e.target === r.character_a)
-    if (e2) e2.count++; else charRels[r.character_b].push({ target: r.character_a, count: 1 })
+    if (!charRels[r.characterA]) charRels[r.characterA] = []
+    if (!charRels[r.characterB]) charRels[r.characterB] = []
+    const e1 = charRels[r.characterA].find(e => e.target === r.characterB)
+    if (e1) e1.count++; else charRels[r.characterA].push({ target: r.characterB, count: 1 })
+    const e2 = charRels[r.characterB].find(e => e.target === r.characterA)
+    if (e2) e2.count++; else charRels[r.characterB].push({ target: r.characterA, count: 1 })
   }
 
   return (

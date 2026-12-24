@@ -57,35 +57,7 @@ export interface Progress {
 
 // ── Outline（大纲）──
 
-export interface OutlineEntry {
-  chapter: number
-  title: string
-  coreEvent: string
-  hook: string
-  scenes: string[]
-}
-
-export interface VolumeOutline {
-  index: number
-  title: string
-  theme: string
-  arcs: ArcOutline[]
-}
-
-export interface ArcOutline {
-  index: number
-  title: string
-  goal: string
-  estimatedChapters?: number
-  chapters: OutlineEntry[]
-}
-
-export interface StoryCompass {
-  endingDirection: string
-  openThreads: string[]
-  estimatedScale: string
-  lastUpdated: number
-}
+export type { OutlineEntry, VolumeOutline, ArcOutline, StoryCompass } from '../../shared/workspace-save'
 
 // ── Chapter（章节）──
 

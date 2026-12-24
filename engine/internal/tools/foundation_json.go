@@ -29,16 +29,34 @@ func decodeFoundationJSON(typeName, content string, out any) (bool, error) {
 func foundationJSONDecodeError(typeName, content string, err error) error {
 	hint := `常见原因：字符串值中的双引号未转义为 \", 换行未转义为 \n, 或对象字段间漏了逗号。系统已尝试修复可唯一判定的引号和逗号；仍失败时请整段重新生成。`
 	if se, ok := err.(*json.SyntaxError); ok {
-		byteOffset := int(se.Offset) - 1
+		byteOffset := normalizeFoundationJSONOffset(content, int(se.Offset)-1)
 		line, col := offsetToLineCol(content, byteOffset)
 		return fmt.Errorf("parse %s JSON (line %d col %d): %w — %s", typeName, line, col, err, hint)
 	}
 	return fmt.Errorf("parse %s JSON: %w — %s", typeName, err, hint)
 }
 
+// normalizeFoundationJSONOffset 将 SyntaxError.Offset 归一到错误所在 UTF-8 字符的起始字节。
+// Go 的 JSON 错误偏移在多字节字符上可能指向该字符的最后一个字节，
+// 直接拿 offset-1 取相邻字符会落在字符中间，使引号/缺逗号修复判断失效。
+func normalizeFoundationJSONOffset(content string, offset int) int {
+	if offset < 0 {
+		return 0
+	}
+	if offset >= len(content) {
+		return len(content)
+	}
+	for offset > 0 && !utf8.RuneStart(content[offset]) {
+		offset--
+	}
+	return offset
+}
+
 func repairFoundationJSON(content string) (string, bool) {
-	candidate := content
-	changed := false
+	if json.Valid([]byte(content)) {
+		return content, false
+	}
+	candidate, changed := escapeFoundationTextQuotes(content)
 
 	for i := 0; i < 64 && !json.Valid([]byte(candidate)); i++ {
 		next, ok := repairFoundationJSONSyntax(candidate)
@@ -49,6 +67,41 @@ func repairFoundationJSON(content string) (string, bool) {
 		changed = true
 	}
 	return candidate, changed
+}
+
+// 长角色表里可能有数十对引号。一次扫描处理对象文本值中的引号，
+// 避免每个引号都消耗一次整段重解析；字段名和数组元素仍交给原解析器。
+func escapeFoundationTextQuotes(content string) (string, bool) {
+	var out strings.Builder
+	start := 0
+	inString, objectValue := false, false
+	for i := 0; i < len(content); i++ {
+		if content[i] != '"' || isJSONStringQuoteEscaped(content, i) {
+			continue
+		}
+		if !inString {
+			prev := previousNonWhitespace(content, i-1)
+			objectValue = prev >= 0 && content[prev] == ':'
+			inString = true
+			continue
+		}
+		if objectValue {
+			next := nextNonWhitespace(content, i+1)
+			if next < len(content) && (content[next] >= utf8.RuneSelf ||
+				(content[next] == '"' && !looksLikeFoundationObjectKey(content, next))) {
+				out.WriteString(content[start:i])
+				out.WriteByte('\\')
+				start = i
+				continue
+			}
+		}
+		inString = false
+	}
+	if start == 0 {
+		return content, false
+	}
+	out.WriteString(content[start:])
+	return out.String(), true
 }
 
 func looksLikeFoundationObjectKey(content string, start int) bool {
@@ -78,7 +131,7 @@ func repairFoundationJSONSyntax(content string) (string, bool) {
 		return "", false
 	}
 
-	offset := int(se.Offset) - 1
+	offset := normalizeFoundationJSONOffset(content, int(se.Offset)-1)
 	if offset < 0 || offset >= len(content) {
 		return "", false
 	}

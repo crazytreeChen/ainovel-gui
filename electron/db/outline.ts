@@ -1,16 +1,46 @@
 /**
  * 大纲/卷/弧/章节/草稿/计划
  */
-const { cleanChapterTitle } = require('../utils')
+import { cleanChapterTitle } from '../utils'
+import type { ChapterVersion, OutlineSaveData } from '../../src/shared/workspace-save'
+import { chapterSyncKey, outlineSyncKey, pendingOutlineFiles } from '../workspace-save'
 
 export function mixinOutline(proto: any) {
+  proto.saveBookOutline = function (bookId: string, data: OutlineSaveData) {
+    this.database.transaction(() => {
+      const files = new Set(pendingOutlineFiles(this, bookId))
+      if (data.outline) {
+        this.saveOutlineEntries(bookId, data.outline)
+        files.add('outline')
+      }
+      if (data.layeredOutline) {
+        const volumes = data.layeredOutline
+        this.saveVolumes(bookId, volumes)
+        this.saveArcs(bookId, volumes.flatMap(v => v.arcs.map(a => ({ ...a, volume_idx: v.index }))))
+        this.saveArcChapters(bookId, volumes.flatMap(v =>
+          v.arcs.flatMap(a => a.chapters.map(c => ({ ...c, volume_idx: v.index, arc_idx: a.index }))),
+        ))
+        files.add('layered_outline')
+      }
+      if (data.compass) {
+        this.saveCompass(bookId, data.compass)
+        files.add('compass')
+      }
+      if (data.premise !== undefined) {
+        if (!this.updateBook(bookId, { premise: data.premise })) throw new Error('作品不存在')
+        files.add('premise')
+      }
+      if (files.size) this.setConfig(outlineSyncKey(bookId), [...files])
+    })()
+  }
+
   proto.saveOutlineEntries = function (bookId: string, entries: any[]) {
     const del = this.database.prepare('DELETE FROM outline_entries WHERE book_id = ?')
     const ins = this.database.prepare('INSERT INTO outline_entries (book_id, chapter, title, core_event, hook, scenes) VALUES (?,?,?,?,?,?)')
     const tx = this.database.transaction(() => {
       del.run(bookId)
       for (const e of entries || []) {
-        ins.run(bookId, e.chapter, e.title || '', e.core_event || '', e.hook || '', JSON.stringify(e.scenes || []))
+        ins.run(bookId, e.chapter, e.title || '', e.core_event ?? e.coreEvent ?? '', e.hook || '', JSON.stringify(e.scenes || []))
       }
     })
     tx()
@@ -26,7 +56,7 @@ export function mixinOutline(proto: any) {
     const ins = this.database.prepare('INSERT INTO volumes (book_id, idx, title, theme) VALUES (?,?,?,?)')
     const tx = this.database.transaction(() => {
       del.run(bookId)
-      for (const v of volumes || []) ins.run(bookId, v.idx, v.title || '', v.theme || '')
+      for (const v of volumes || []) ins.run(bookId, v.idx ?? v.index ?? 0, v.title || '', v.theme || '')
     })
     tx()
   }
@@ -40,7 +70,7 @@ export function mixinOutline(proto: any) {
     const ins = this.database.prepare('INSERT INTO arcs (book_id, volume_idx, idx, title, goal, estimated_chapters) VALUES (?,?,?,?,?,?)')
     const tx = this.database.transaction(() => {
       del.run(bookId)
-      for (const a of arcs || []) ins.run(bookId, a.volume_idx, a.idx, a.title || '', a.goal || '', a.estimated_chapters || 0)
+      for (const a of arcs || []) ins.run(bookId, a.volume_idx ?? a.volumeIdx ?? 0, a.idx ?? a.index ?? 0, a.title || '', a.goal || '', a.estimated_chapters ?? a.estimatedChapters ?? 0)
     })
     tx()
   }
@@ -54,24 +84,66 @@ export function mixinOutline(proto: any) {
     const ins = this.database.prepare('INSERT INTO arc_chapters (book_id, volume_idx, arc_idx, chapter, title, core_event, hook, scenes) VALUES (?,?,?,?,?,?,?,?)')
     const tx = this.database.transaction(() => {
       del.run(bookId)
-      for (const c of chapters || []) ins.run(bookId, c.volume_idx, c.arc_idx, c.chapter, c.title || '', c.core_event || '', c.hook || '', JSON.stringify(c.scenes || []))
+      for (const c of chapters || []) ins.run(bookId, c.volume_idx ?? c.volumeIdx ?? 0, c.arc_idx ?? c.arcIdx ?? 0, c.chapter ?? c.num ?? 0, c.title || '', c.core_event ?? c.coreEvent ?? '', c.hook || '', JSON.stringify(c.scenes || []))
     })
     tx()
   }
 
   proto.getArcChapters = function (bookId: string) {
-    return this.database.prepare('SELECT * FROM arc_chapters WHERE book_id = ? ORDER BY volume_idx, arc_idx, chapter').all(bookId)
+    const rows = this.database.prepare('SELECT * FROM arc_chapters WHERE book_id = ? ORDER BY volume_idx, arc_idx, chapter').all(bookId)
+    return rows.map((r: any) => {
+      let scenes = r.scenes
+      if (typeof scenes === 'string') {
+        try { scenes = JSON.parse(scenes) } catch { scenes = [] }
+      }
+      return { ...r, scenes: Array.isArray(scenes) ? scenes : [] }
+    })
   }
 
   proto.saveCompass = function (bookId: string, data: any) {
+    const source = data || {}
+    const endingDirection = source.ending_direction ?? source.endingDirection ?? ''
+    const openThreads = source.open_threads ?? source.openThreads ?? []
+    const estimatedScale = source.estimated_scale ?? source.estimatedScale ?? ''
+    let lastUpdated = source.last_updated ?? source.lastUpdated
+    if (lastUpdated === undefined || lastUpdated === null) {
+      const existing = this.database.prepare('SELECT last_updated FROM compass WHERE book_id = ?').get(bookId) as any
+      lastUpdated = existing?.last_updated || 0
+    }
     this.database.prepare(`INSERT OR REPLACE INTO compass (book_id, ending_direction, open_threads, estimated_scale, last_updated) VALUES (?,?,?,?,?)`)
-      .run(bookId, data.ending_direction || '', JSON.stringify(data.open_threads || []), data.estimated_scale || '', Date.now())
+      .run(bookId, endingDirection || '', JSON.stringify(Array.isArray(openThreads) ? openThreads : []), estimatedScale || '', Number(lastUpdated) || 0)
   }
 
   proto.getCompass = function (bookId: string) {
     const row = this.database.prepare('SELECT * FROM compass WHERE book_id = ?').get(bookId) as any
     if (!row) return null
-    return { ...row, open_threads: typeof row.open_threads === 'string' ? JSON.parse(row.open_threads) : row.open_threads }
+    let openThreads = row.open_threads
+    if (typeof openThreads === 'string') {
+      try { openThreads = JSON.parse(openThreads) } catch { openThreads = [] }
+    }
+    const threads = Array.isArray(openThreads) ? openThreads : []
+    return {
+      ...row,
+      open_threads: threads,
+      ending_direction: row.ending_direction || '',
+      estimated_scale: row.estimated_scale || '',
+      endingDirection: row.ending_direction || '',
+      openThreads: threads,
+      estimatedScale: row.estimated_scale || '',
+      lastUpdated: row.last_updated || 0,
+    }
+  }
+
+  proto.saveChapterVersion = function (bookId: string, num: number, version: ChapterVersion, content: string, title: string) {
+    this.database.transaction(() => {
+      if (version === 'draft') {
+        this.saveDraft(bookId, num, content)
+      } else {
+        const existing = this.getChapter(bookId, num)
+        this.saveChapter(bookId, num, content, title || existing?.title || '', existing?.status || 'draft')
+      }
+      this.setConfig(chapterSyncKey(bookId, num, version), true)
+    })()
   }
 
   proto.saveChapter = function (bookId: string, num: number, content: string, title: string, status?: string) {
@@ -99,7 +171,7 @@ export function mixinOutline(proto: any) {
   }
 
   proto.listChapters = function (bookId: string) {
-    return this.database.prepare('SELECT num, title, word_count, status FROM chapters WHERE book_id = ? ORDER BY num').all(bookId)
+    return this.database.prepare('SELECT num, title, word_count, status, updated_at FROM chapters WHERE book_id = ? ORDER BY num').all(bookId)
   }
 
   proto.saveDraft = function (bookId: string, num: number, content: string) {

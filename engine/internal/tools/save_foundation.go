@@ -63,17 +63,20 @@ func (t *SaveFoundationTool) Execute(_ context.Context, args json.RawMessage) (j
 		default:
 			return nil, fmt.Errorf("invalid scale %q, expected short/mid/long: %w", a.Scale, errs.ErrToolArgs)
 		}
-		if err := t.store.RunMeta.SetPlanningTier(domain.PlanningTier(a.Scale)); err != nil {
-			return nil, fmt.Errorf("save planning tier: %w: %w", errs.ErrStoreWrite, err)
-		}
 	}
 
 	result := map[string]any{"saved": true, "type": a.Type, "scale": a.Scale}
 
 	// 写作阶段禁止全量覆盖大纲，只允许增量操作（expand_arc / append_volume）
-	if (a.Type == "outline" || a.Type == "layered_outline") && t.isWriting() {
-		return nil, fmt.Errorf(
-			"写作阶段禁止使用 %s 全量覆盖大纲。请使用 expand_arc 展开骨架弧，或 append_volume 追加新卷: %w", a.Type, errs.ErrToolPrecondition)
+	if a.Type == "outline" || a.Type == "layered_outline" {
+		writing, err := t.isWriting()
+		if err != nil {
+			return nil, err
+		}
+		if writing {
+			return nil, fmt.Errorf(
+				"写作阶段禁止使用 %s 全量覆盖大纲。请使用 expand_arc 展开骨架弧，或 append_volume 追加新卷: %w", a.Type, errs.ErrToolPrecondition)
+		}
 	}
 
 	decode := func(typeName string, out any) error {
@@ -90,11 +93,15 @@ func (t *SaveFoundationTool) Execute(_ context.Context, args json.RawMessage) (j
 		if err := t.store.Outline.SavePremise(content); err != nil {
 			return nil, fmt.Errorf("save premise: %w: %w", errs.ErrStoreWrite, err)
 		}
+		if err := t.store.Progress.ApplyFoundationUpdate(store.FoundationProgressUpdate{
+			NovelName: name,
+			Phase:    domain.PhasePremise,
+		}); err != nil {
+			return nil, fmt.Errorf("save premise progress: %w: %w", errs.ErrStoreWrite, err)
+		}
 		if name != "" {
-			_ = t.store.Progress.SetNovelName(name)
 			result["novel_name"] = name
 		}
-		_ = t.store.Progress.UpdatePhase(domain.PhasePremise)
 
 	case "outline":
 		var entries []domain.OutlineEntry
@@ -104,14 +111,24 @@ func (t *SaveFoundationTool) Execute(_ context.Context, args json.RawMessage) (j
 		if err := t.store.Outline.SaveOutline(entries); err != nil {
 			return nil, fmt.Errorf("save outline: %w: %w", errs.ErrStoreWrite, err)
 		}
-		_ = t.store.Progress.UpdatePhase(domain.PhaseOutline)
-		_ = t.store.Progress.SetTotalChapters(len(entries))
 		if domain.PlanningTier(a.Scale) != domain.PlanningTierLong {
-			_ = t.store.Progress.SetLayered(false)
-			_ = t.store.Progress.UpdateVolumeArc(0, 0)
-			_ = t.store.Outline.ClearLayeredOutline()
+			if err := t.store.Outline.ClearLayeredOutline(); err != nil {
+				return nil, fmt.Errorf("clear layered outline: %w: %w", errs.ErrStoreWrite, err)
+			}
 		}
-		result["chapters"] = len(entries)
+		total := len(entries)
+		layered := false
+		volume, arc := 0, 0
+		if err := t.store.Progress.ApplyFoundationUpdate(store.FoundationProgressUpdate{
+			Phase:         domain.PhaseOutline,
+			TotalChapters: &total,
+			Layered:       &layered,
+			CurrentVolume: &volume,
+			CurrentArc:    &arc,
+		}); err != nil {
+			return nil, fmt.Errorf("save outline progress: %w: %w", errs.ErrStoreWrite, err)
+		}
+		result["chapters"] = total
 
 	case "layered_outline":
 		var volumes []domain.VolumeOutline
@@ -126,11 +143,19 @@ func (t *SaveFoundationTool) Execute(_ context.Context, args json.RawMessage) (j
 			return nil, fmt.Errorf("save flattened outline: %w: %w", errs.ErrStoreWrite, err)
 		}
 		total := domain.TotalChapters(volumes)
-		_ = t.store.Progress.UpdatePhase(domain.PhaseOutline)
-		_ = t.store.Progress.SetTotalChapters(total)
-		_ = t.store.Progress.SetLayered(true)
+		layered := true
+		volume, arc := 0, 0
 		if len(volumes) > 0 && len(volumes[0].Arcs) > 0 {
-			_ = t.store.Progress.UpdateVolumeArc(volumes[0].Index, volumes[0].Arcs[0].Index)
+			volume, arc = volumes[0].Index, volumes[0].Arcs[0].Index
+		}
+		if err := t.store.Progress.ApplyFoundationUpdate(store.FoundationProgressUpdate{
+			Phase:         domain.PhaseOutline,
+			TotalChapters: &total,
+			Layered:       &layered,
+			CurrentVolume: &volume,
+			CurrentArc:    &arc,
+		}); err != nil {
+			return nil, fmt.Errorf("save layered outline progress: %w: %w", errs.ErrStoreWrite, err)
 		}
 		result["volumes"] = len(volumes)
 		result["chapters"] = total
@@ -174,6 +199,15 @@ func (t *SaveFoundationTool) Execute(_ context.Context, args json.RawMessage) (j
 			return nil, fmt.Errorf("save relationships: %w: %w", errs.ErrStoreWrite, err)
 		}
 		result["count"] = len(entries)
+		if len(entries) == 0 {
+			chars, err := t.store.Characters.Load()
+			if err != nil {
+				return nil, fmt.Errorf("load characters for relationships warning: %w: %w", errs.ErrStoreRead, err)
+			}
+			if len(chars) >= 2 {
+				result["warning"] = "当前角色不少于 2 个但关系列表为空，关系图谱将无法展示关联；请确认是否遗漏主要角色之间的关键关系。"
+			}
+		}
 
 	case "expand_arc":
 		if a.Volume <= 0 || a.Arc <= 0 {
@@ -191,7 +225,11 @@ func (t *SaveFoundationTool) Execute(_ context.Context, args json.RawMessage) (j
 		result["chapters"] = len(chapters)
 
 	case "append_volume":
-		if p, _ := t.store.Progress.Load(); p != nil && p.Phase == domain.PhaseComplete {
+		p, err := t.store.Progress.Load()
+		if err != nil {
+			return nil, fmt.Errorf("load progress before append volume: %w: %w", errs.ErrStoreRead, err)
+		}
+		if p != nil && p.Phase == domain.PhaseComplete {
 			return nil, fmt.Errorf("全书已完结（phase=complete），不允许追加新卷: %w", errs.ErrToolPrecondition)
 		}
 		var vol domain.VolumeOutline
@@ -241,7 +279,11 @@ func (t *SaveFoundationTool) Execute(_ context.Context, args json.RawMessage) (j
 		}
 		// 工具层强制覆盖 LastUpdated 为当前已完成章节数，不信任 LLM 自填。
 		// LLM 通常忘填或留 0，会让 diag.CompassDrift 误报、Router 路由失真。
-		if p, _ := t.store.Progress.Load(); p != nil {
+		p, err := t.store.Progress.Load()
+		if err != nil {
+			return nil, fmt.Errorf("load progress for compass: %w: %w", errs.ErrStoreRead, err)
+		}
+		if p != nil {
 			compass.LastUpdated = p.LatestCompleted()
 		}
 		if err := t.store.Outline.SaveCompass(compass); err != nil {
@@ -265,6 +307,13 @@ func (t *SaveFoundationTool) Execute(_ context.Context, args json.RawMessage) (j
 		return nil, fmt.Errorf("checkpoint foundation %s: %w: %w", a.Type, errs.ErrStoreWrite, err)
 	}
 
+	// scale 是元数据，必须在内容、进度和 checkpoint 都完成后才改变。
+	if a.Scale != "" {
+		if err := t.store.RunMeta.SetPlanningTier(domain.PlanningTier(a.Scale)); err != nil {
+			return nil, fmt.Errorf("save planning tier: %w: %w", errs.ErrStoreWrite, err)
+		}
+	}
+
 	// 返回剩余未完成项，引导 Architect 继续或结束；
 	// 齐全时一次性把 phase 推进到 writing，避免 Coordinator 再回来派单。
 	remaining := t.store.FoundationMissing()
@@ -272,9 +321,14 @@ func (t *SaveFoundationTool) Execute(_ context.Context, args json.RawMessage) (j
 	result["remaining"] = remaining
 	result["foundation_ready"] = ready
 	if ready {
-		if p, _ := t.store.Progress.Load(); p != nil &&
-			p.Phase != domain.PhaseWriting && p.Phase != domain.PhaseComplete {
-			_ = t.store.Progress.UpdatePhase(domain.PhaseWriting)
+		p, err := t.store.Progress.Load()
+		if err != nil {
+			return nil, fmt.Errorf("load foundation progress: %w: %w", errs.ErrStoreRead, err)
+		}
+		if p != nil && p.Phase != domain.PhaseWriting && p.Phase != domain.PhaseComplete {
+			if err := t.store.Progress.UpdatePhase(domain.PhaseWriting); err != nil {
+				return nil, fmt.Errorf("advance foundation phase: %w: %w", errs.ErrStoreWrite, err)
+			}
 			result["phase"] = string(domain.PhaseWriting)
 		}
 	}
@@ -322,7 +376,10 @@ func normalizeFoundationContent(raw json.RawMessage) (string, error) {
 	return string(raw), nil
 }
 
-func (t *SaveFoundationTool) isWriting() bool {
-	p, _ := t.store.Progress.Load()
-	return p != nil && p.Phase == domain.PhaseWriting
+func (t *SaveFoundationTool) isWriting() (bool, error) {
+	p, err := t.store.Progress.Load()
+	if err != nil {
+		return false, fmt.Errorf("load progress: %w: %w", errs.ErrStoreRead, err)
+	}
+	return p != nil && p.Phase == domain.PhaseWriting, nil
 }

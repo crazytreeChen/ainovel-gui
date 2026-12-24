@@ -63,15 +63,16 @@ JSON 数组，每条含：category、rule、boundary。
 
 ### 5. 生成 Layered Outline
 
-长篇使用**指南针驱动 + 下一卷按需生成**。
+长篇使用**指南针驱动 + 按剧情阶段滚动展开**。
 
-初始只包含 **2 卷**：
-- **卷 1**：完整弧结构（每弧有 title、goal、estimated_chapters），**第一弧含详细章节**
-- **卷 2**：所有弧都是骨架（title、goal、estimated_chapters）
+初始卷骨架按剧情实际需要生成，不限定固定卷数：
+- 根据 premise、核心矛盾升级、人物关系变化与 `compass.estimated_scale`，判断故事自然分成几个叙事阶段；每个阶段对应一卷，不要把不存在的阶段硬凑成一卷。
+- **卷 1**：给出完整弧结构（每弧有 title、goal、estimated_chapters），**第一弧含详细章节**（后续弧保持骨架）。
+- **后续卷**：只为当前已经能看清的剧情阶段规划，每卷至少写出弧骨架（每弧有 title、goal、estimated_chapters，`chapters` 为空）；不需要提前编造还看不清的远期分卷。后续剧情需要时可用 `append_volume` 追加新卷（首弧含详细章节，其余弧为骨架）。
 
 要求：
-- 两卷承担不同叙事功能，不是"换地图升级打怪"
-- 卷 1 要回答：新增了什么 / 失去了什么 / 关系如何变化 / 为何必须进入下一卷
+- 每卷承担不同的叙事功能与矛盾升级，不是"换地图升级打怪"
+- 每卷要回答：新增了什么 / 失去了什么 / 关系如何变化 / 为何必须进入下一卷（当前规划最后一卷可回答如何收束）
 - 第一弧每章服务于弧目标；钩子类型多样化
 - 每章剧情密度（core_event/scenes 多寡）匹配 `chapter_words` 字数预算，据此决定弧拆几章（见下方"弧级节奏密度"）
 - 章节 title 用名词/动名词短语，**长短自然交错**，不要每章卡同一字数（第一弧的标题节奏会被后续弧沿用，开篇就别整齐划一）
@@ -82,7 +83,7 @@ JSON 数组，每条含：category、rule、boundary。
 
 大纲确定后，提取明确的初始伏笔与人物关系：
 - 调用 `save_foundation(type="foreshadow", content=<JSON数组>)`；字段为 `id / description / planted_at / status / resolved_at`。`planted_at`、`resolved_at` 必须是 JSON 整数，禁止加引号；尚无伏笔时传 `[]`。
-- 调用 `save_foundation(type="relationships", content=<JSON数组>)`；字段为 `character_a / character_b / relation / chapter`。`chapter` 必须是 JSON 整数，禁止加引号；尚无明确关系时传 `[]`。
+- 调用 `save_foundation(type="relationships", content=<JSON数组>)`；字段为 `character_a / character_b / relation / chapter`。`chapter` 必须是 JSON 整数，禁止加引号。`character_a`、`character_b` 必须与 `characters` 中的 `name` 完全一致，不要使用别名或临时称呼；`relation` 建议写成「关系类别：简短说明」（如 `师徒：互相利用又依赖`），便于关系图谱分类与着色。只要故事有 2 个及以上主要角色，就必须列出主要角色之间的关键关系（建议 3-8 条，覆盖主角与核心/重要角色），只有单角色故事才传 `[]`。
 
 **注意**：layered_outline / characters / world_rules 的 content 直接传 JSON 数组，绝对不要先 `JSON.stringify` 或手动包成字符串。字符串值中表示称呼、标题或对话时，优先使用 `「」`、`《》` 等中文引号；只有必须使用 ASCII 双引号时才写成 `\"`。换行写成 `\n`、制表符写成 `\t`，禁止出现字面控制字符。工具解析失败会返回 `parse xxx JSON (line L col C)`；系统只会修复确定无歧义的格式偏差，其余情况必须完整重写该段 JSON。
 

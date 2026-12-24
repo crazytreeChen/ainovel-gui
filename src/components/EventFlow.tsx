@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { useAppStore } from '@/stores/useAppStore'
 import { CATEGORY_COLORS, AGENT_COLORS, AGENT_DISPLAY, translateEventSummary } from '@/types'
 import { compactEvents } from '@/lib/utils/eventCompact'
@@ -26,6 +26,7 @@ export default function EventFlow() {
   const events = useAppStore((s) => s.events)
   const compactedEvents = useMemo(() => compactEvents(events), [events])
   const containerRef = useRef<HTMLDivElement>(null)
+  const detailRef = useRef<HTMLDivElement>(null)
   const autoScrollRef = useRef(true)
   const [expanded, setExpanded] = useState<number | null>(null)
 
@@ -42,6 +43,15 @@ export default function EventFlow() {
       containerRef.current.scrollTop = containerRef.current.scrollHeight
     }
   }, [events.length])
+
+  // 展开的详情可能出现在可视区域下方，滚动到可见位置，避免点击后看起来没有反应
+  useEffect(() => {
+    if (expanded === null) return
+    const detail = detailRef.current
+    if (detail && typeof detail.scrollIntoView === 'function') {
+      detail.scrollIntoView({ block: 'nearest' })
+    }
+  }, [expanded])
 
   if (events.length === 0) {
     return <div className="text-dim" style={{ fontFamily: 'var(--font-mono)', fontSize: 11, padding: 8 }}>等待事件...</div>
@@ -99,34 +109,42 @@ export default function EventFlow() {
             break
         }
 
+        const expandable = ev.count > 1 || !!ev.detail
+        const isExpanded = expanded === i
         return (
-          <div
-            key={`${ev.time}-${ev.category}-${ev.summary}-${ev.agent}-${i}`}
-            className="event-line"
-            style={{ color: lineColor, cursor: ev.count > 1 || ev.detail ? 'pointer' : undefined }}
-            role={ev.count > 1 || ev.detail ? 'button' : undefined}
-            tabIndex={ev.count > 1 || ev.detail ? 0 : undefined}
-            onClick={() => setExpanded(expanded === i ? null : i)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter' || event.key === ' ') {
-                event.preventDefault()
-                setExpanded(expanded === i ? null : i)
-              }
-            }}
-            title={ev.count > 1 || ev.detail ? '点击展开原始事件' : undefined}
-          >
-            <span className="event-time">{ts}</span>
-            {indent}
-            <span className="event-icon">{icon}</span>
-            <span className="event-summary">{summary}</span>
-            {ev.count > 1 && <span className="event-count">×{ev.count}</span>}
-            {ev.duration > 0 && (
-              <span className="text-dim" style={{ fontSize: 10 }}>
-                {' '}({formatDuration(ev.duration)})
-              </span>
-            )}
-            {expanded === i && (
-              <div className="event-detail">
+          <Fragment key={`${ev.time}-${ev.category}-${ev.summary}-${ev.agent}-${i}`}>
+            <div
+              className="event-line"
+              style={{ color: lineColor, cursor: expandable ? 'pointer' : undefined }}
+              role={expandable ? 'button' : undefined}
+              tabIndex={expandable ? 0 : undefined}
+              onClick={() => expandable && setExpanded(isExpanded ? null : i)}
+              onKeyDown={(event) => {
+                if (!expandable) return
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault()
+                  setExpanded(isExpanded ? null : i)
+                }
+              }}
+              title={expandable ? '点击展开原始事件' : undefined}
+            >
+              <span className="event-time">{ts}</span>
+              {indent}
+              <span className="event-icon">{icon}</span>
+              <span className="event-summary">{summary}</span>
+              {ev.count > 1 && <span className="event-count">×{ev.count}</span>}
+              {ev.duration > 0 && (
+                <span className="text-dim" style={{ fontSize: 10 }}>
+                  {' '}({formatDuration(ev.duration)})
+                </span>
+              )}
+              {expandable && <span className="event-expand-hint"> {isExpanded ? '▾' : '▸'}</span>}
+            </div>
+            {isExpanded && (
+              <div className="event-detail" ref={detailRef}>
+                <div className="event-detail-title">
+                  原始事件（{ev.sources.length} 条）
+                </div>
                 {ev.sources.map((source, sourceIndex) => (
                   <div key={`${source.time}-${sourceIndex}`}>
                     {formatTime(source.time)} {translateEventSummary(source.summary)}
@@ -135,7 +153,7 @@ export default function EventFlow() {
                 ))}
               </div>
             )}
-          </div>
+          </Fragment>
         )
       })}
     </div>

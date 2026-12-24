@@ -1,14 +1,18 @@
-export {}
+import type { LogSettings } from '../../src/shared/logs'
+import { isRestoreMaterial, replaceSnapshot } from '../restore-snapshot'
 
 /**
  * 系统 IPC（模型/配置/更新/诊断/目录/封面）
  */
-const { state, getDB, getEngineBinary, GUI_DATA_DIR, home } = require('../context')
-const { validatePath } = require('../path-validator')
-const { createLogger } = require('../logger')
+const { state, getDB, getEngineBinary, GUI_DATA_DIR, LOG_DIR, home } = require('../context')
+const { validatePath, validateBookId, allowPathForSession } = require('../path-validator')
+const {
+  createLogger, getLogSettings, updateLogSettings, getLogEntries,
+  clearLogFiles, getLogExportText, ingestRendererLogs, getLogDir, getLogWriteHealth,
+} = require('../logger')
 const { join, dirname, resolve, extname, sep } = require('path')
-const { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, copyFileSync, cpSync, unlinkSync, statSync } = require('fs')
-const { execFileSync, spawn } = require('child_process')
+const { existsSync, mkdirSync, readFileSync, readdirSync, copyFileSync, cpSync, unlinkSync, statSync, realpathSync, renameSync, createWriteStream } = require('fs')
+const { execFileSync } = require('child_process')
 const { atomicWriteFileSync, atomicWriteJsonSync } = require('../file-store')
 const { engineService } = require('../engine-service')
 const { sanitizeExportName, createUniqueExportDirectory } = require('../export-utils')
@@ -25,14 +29,87 @@ const coverExts = ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp']
 const ALLOWED_DOWNLOAD_HOST = 'github.com'
 const RELEASE_REPO = 'crazytreeChen/ainovel-gui'
 const ALLOWED_DOWNLOAD_PATH_PREFIX = `/${RELEASE_REPO}/releases/download/`
+const ALLOWED_REDIRECT_HOSTS = new Set([
+  ALLOWED_DOWNLOAD_HOST,
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com',
+  'github-releases.githubusercontent.com',
+])
+const MAX_UPDATE_BYTES = 1024 * 1024 * 1024
 
 function validateDownloadUrl(url: string) {
   try {
     const parsed = new URL(url)
     return parsed.protocol === 'https:' &&
+           !parsed.username && !parsed.password &&
            parsed.hostname === ALLOWED_DOWNLOAD_HOST &&
            parsed.pathname.startsWith(ALLOWED_DOWNLOAD_PATH_PREFIX)
   } catch { return false }
+}
+
+function validateUpdateRedirectUrl(url: string) {
+  try {
+    const parsed = new URL(url)
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return false
+    if (parsed.hostname === ALLOWED_DOWNLOAD_HOST) return parsed.pathname.startsWith(ALLOWED_DOWNLOAD_PATH_PREFIX)
+    return ALLOWED_REDIRECT_HOSTS.has(parsed.hostname)
+  } catch { return false }
+}
+
+async function fetchUpdateResponse(url: string, timeoutMs: number, maxRedirects = 5) {
+  let current = url
+  for (let i = 0; i <= maxRedirects; i++) {
+    const response = await fetch(current, {
+      redirect: 'manual',
+      headers: { 'User-Agent': 'ainovel-gui' },
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get('location')
+      if (!location) throw new Error('更新下载返回了空重定向地址')
+      const next = new URL(location, current).toString()
+      if (!validateUpdateRedirectUrl(next)) throw new Error('更新下载重定向地址不在白名单内')
+      current = next
+      continue
+    }
+    return { response, finalUrl: current }
+  }
+  throw new Error('更新下载重定向次数过多')
+}
+
+function isPathInside(child: string, parent: string) {
+  const c = resolve(child)
+  const p = resolve(parent)
+  if (process.platform === 'win32') {
+    const cl = c.toLowerCase()
+    const pl = p.toLowerCase()
+    if (cl === pl) return true
+    return cl.startsWith(pl + sep.toLowerCase())
+  }
+  if (c === p) return true
+  return c.startsWith(p + sep)
+}
+
+function findChaptersDir(bookDir: string): string {
+  const candidates = [
+    join(bookDir, 'chapters'),
+    join(bookDir, 'output', 'novel', 'chapters'),
+    join(bookDir, 'output', 'chapters'),
+  ]
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate
+  }
+  const outputDir = join(bookDir, 'output')
+  if (existsSync(outputDir)) {
+    try {
+      for (const entry of readdirSync(outputDir, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue
+        const candidate = join(outputDir, entry.name, 'chapters')
+        if (existsSync(candidate)) return candidate
+      }
+    } catch (e: any) { log.warn('findChaptersDir', e?.message || e) }
+  }
+  return ''
 }
 
 const ALLOWED_INSTALL_EXTS = ['.dmg', '.exe', '.appimage', '.deb']
@@ -40,11 +117,13 @@ function validateInstallPath(filePath: string) {
   if (typeof filePath !== 'string' || !filePath) return false
   const downloadsDir = require('electron').app.getPath('downloads')
   const resolved = resolve(filePath)
-  const downloadsPrefix = downloadsDir.endsWith(sep) ? downloadsDir : downloadsDir + sep
-  if (!resolved.startsWith(downloadsPrefix)) return false
+  if (!isPathInside(resolved, downloadsDir) || resolve(resolved) === resolve(downloadsDir)) return false
   const ext = extname(resolved).toLowerCase()
   if (!ALLOWED_INSTALL_EXTS.includes(ext)) return false
   if (!existsSync(resolved)) return false
+  try {
+    if (!isPathInside(realpathSync(resolved), realpathSync(downloadsDir))) return false
+  } catch { return false }
   return true
 }
 
@@ -55,17 +134,10 @@ function register(ipcMain: Electron.IpcMain) {
     const result = await dialog.showOpenDialog({ properties: ['openDirectory'], title: '选择小说工作目录', message: '选择作品数据目录' })
     if (result.canceled || result.filePaths.length === 0) return null
     state.outputDir = result.filePaths[0]
+    allowPathForSession(state.outputDir)
     return state.outputDir
   })
 
-  ipcMain.handle('set-directory', async (_e: Electron.IpcMainInvokeEvent, dir: string) => {
-    const safeDir = validatePath(dir)
-    state.outputDir = safeDir
-    if (!existsSync(safeDir)) mkdirSync(safeDir, { recursive: true })
-    return true
-  })
-
-  ipcMain.handle('get-directory', async () => state.outputDir)
   ipcMain.handle('open-directory', async (_e: Electron.IpcMainInvokeEvent, dir: string) => {
     const safeDir = validatePath(dir)
     if (!existsSync(safeDir)) mkdirSync(safeDir, { recursive: true })
@@ -105,13 +177,21 @@ function register(ipcMain: Electron.IpcMain) {
   ipcMain.handle('run-simulate', async (_e: Electron.IpcMainInvokeEvent, bookId: string) => {
     const binary = getEngineBinary()
     let cwd = state.outputDir || require('electron').app.getPath('documents')
-    if (bookId) { try { const book = getDB().getBook(bookId); if (book?.workspace_dir) cwd = book.workspace_dir } catch (e: any) { log.error('run-simulate:getBook', e) } }
+    if (bookId) {
+      try {
+        validateBookId(bookId)
+        const book = getDB().getBook(bookId)
+        if (book?.workspace_dir) cwd = validatePath(book.workspace_dir)
+      } catch (e: any) { log.error('run-simulate:getBook', e); return e?.message || '仿写分析执行失败' }
+    }
     try { return await engineService.run(binary, ['--headless', '--prompt', '/simulate'], cwd, 120000) }
     catch (e: any) { return e.stdout || e.stderr || e.message || '仿写分析执行失败' }
   })
 
   ipcMain.handle('run-export', async (_e: Electron.IpcMainInvokeEvent, bookId: string, args: string) => {
     try {
+      try { validateBookId(bookId) } catch { return '导出失败: 无效的书籍 ID' }
+      if (typeof args !== 'string') return '导出失败: 导出参数无效'
       // 解析 args：/format txt [/metadata] [/chapters range]
       const parts = (args || '').split(/\s+/).filter(Boolean)
       const fmtIdx = parts.indexOf('/format')
@@ -127,7 +207,8 @@ function register(ipcMain: Electron.IpcMain) {
       const book = db.getBook(bookId)
       if (!book) return '导出失败: 未找到书籍'
 
-      const bookDir = join(GUI_DATA_DIR, 'books', bookId)
+      const { resolveBookDir } = require('../book-store')
+      const bookDir = resolveBookDir(bookId, book.workspace_dir, GUI_DATA_DIR)
       if (!existsSync(bookDir)) mkdirSync(bookDir, { recursive: true })
 
       // 读取章节列表和内容
@@ -135,9 +216,8 @@ function register(ipcMain: Electron.IpcMain) {
       const completedChapters = chapters.filter(c => c.status === 'completed' || c.status === 'draft')
       if (completedChapters.length === 0) {
         // 尝试从 JSON 文件中读取章节
-        let chDir = join(bookDir, 'chapters')
-        if (!existsSync(chDir)) chDir = join(bookDir, 'output', 'novel', 'chapters')
-        if (existsSync(chDir)) {
+        const chDir = findChaptersDir(bookDir)
+        if (chDir) {
           const files = readdirSync(chDir).filter((f: string) => f.endsWith('.md')).sort()
           for (const f of files) {
             const num = parseInt(f.replace('.md', ''), 10)
@@ -161,9 +241,15 @@ function register(ipcMain: Electron.IpcMain) {
         }
         // 尝试从 JSON 文件补充
         if (!ch.content) {
-          let chFile = join(bookDir, 'chapters', `${String(ch.num).padStart(2, '0')}.md`)
-          if (!existsSync(chFile)) chFile = join(bookDir, 'output', 'novel', 'chapters', `${String(ch.num).padStart(2, '0')}.md`)
-          if (existsSync(chFile)) ch.content = readFileSync(chFile, 'utf8')
+          const chDir = findChaptersDir(bookDir)
+          if (chDir) {
+            let chFile = join(chDir, `${String(ch.num).padStart(2, '0')}.md`)
+            if (!existsSync(chFile)) {
+              const matched = readdirSync(chDir).find((f: string) => f.endsWith('.md') && parseInt(f.replace(/\.md$/i, ''), 10) === ch.num)
+              if (matched) chFile = join(chDir, matched)
+            }
+            if (existsSync(chFile)) ch.content = readFileSync(chFile, 'utf8')
+          }
         }
         ch.title = ch.title || `第${ch.num}章`
       }
@@ -297,6 +383,11 @@ function register(ipcMain: Electron.IpcMain) {
         const safeName = bookName
         const stream = fse.createWriteStream(outPath)
         const archive = new ZipArchive({ zlib: { level: 9 } })
+        const exportDone = new Promise<void>((resolveExport, rejectExport) => {
+          stream.once('close', () => resolveExport())
+          stream.once('error', (err: Error) => rejectExport(err))
+          archive.once('error', (err: Error) => rejectExport(err))
+        })
         archive.pipe(stream)
 
         // mimetype 必须第一个添加且不压缩（EPUB 规范）
@@ -398,11 +489,7 @@ ${navItems}
           { name: 'OEBPS/nav.xhtml' }
         )
 
-        await archive.finalize()
-        await new Promise<void>((resolve, reject) => {
-          stream.on('close', () => resolve())
-          stream.on('error', (err: Error) => reject(err))
-        })
+        await Promise.all([archive.finalize(), exportDone])
         return `导出成功: ${outPath}`
       }
 
@@ -414,8 +501,116 @@ ${navItems}
   })
 
   // ── 配置管理 ──
-  ipcMain.handle('save-config-value', async (_e: Electron.IpcMainInvokeEvent, key: string, value: any) => { getDB().setConfig(key, value); return true })
-  ipcMain.handle('load-config-value', async (_e: Electron.IpcMainInvokeEvent, key: string) => { return getDB().getConfig(key) })
+  const CONFIG_VALUE_KEYS = new Set(['writing_daily_goal', 'writing_weekly_goal'])
+  ipcMain.handle('save-config-value', async (_e: Electron.IpcMainInvokeEvent, key: string, value: any) => {
+    if (typeof key !== 'string' || !CONFIG_VALUE_KEYS.has(key)) return false
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return false
+    getDB().setConfig(key, Math.floor(value))
+    return true
+  })
+  ipcMain.handle('load-config-value', async (_e: Electron.IpcMainInvokeEvent, key: string) => {
+    if (typeof key !== 'string' || !CONFIG_VALUE_KEYS.has(key)) return null
+    return getDB().getConfig(key)
+  })
+
+  // ── 应用日志 ──
+  const LOG_NUMBER_BOUNDS = {
+    retentionDays: [1, 365],
+    maxTotalMB: [1, 4096],
+    consoleBufferLines: [100, 10000],
+  }
+  function sanitizeLogPatch(raw: unknown): Partial<LogSettings> | null {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+    const patch: Partial<LogSettings> = {}
+    for (const [key, value] of Object.entries(raw)) {
+      if (key === 'enabled') {
+        if (typeof value !== 'boolean') return null
+        patch.enabled = value
+      } else if (key === 'level') {
+        if (value !== 'debug' && value !== 'info' && value !== 'warn' && value !== 'error') return null
+        patch.level = value
+      } else if (key === 'retentionDays' || key === 'maxTotalMB' || key === 'consoleBufferLines') {
+        const [min, max] = LOG_NUMBER_BOUNDS[key]
+        if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max) return null
+        patch[key] = value
+      } else {
+        return null
+      }
+    }
+    return Object.keys(patch).length ? patch : null
+  }
+
+  ipcMain.handle('log:get-config', async () => ({ settings: getLogSettings(), health: getLogWriteHealth() }))
+
+  ipcMain.handle('log:set-config', async (_e: Electron.IpcMainInvokeEvent, patch: unknown) => {
+    const safe = sanitizeLogPatch(patch)
+    if (!safe) return { ok: false, error: '日志配置无效', settings: getLogSettings() }
+    try {
+      const settings = updateLogSettings(safe)
+      log.info('日志配置已更新', { settings })
+      return { ok: true, settings }
+    } catch (error) {
+      log.error('log:set-config', error)
+      return { ok: false, error: '日志配置保存失败，请重试', settings: getLogSettings() }
+    }
+  })
+
+  ipcMain.handle('log:get-tail', async (_e: Electron.IpcMainInvokeEvent, limit = 2000, sinceId = 0) => {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 10000 || !Number.isSafeInteger(sinceId) || sinceId < 0) {
+      throw new TypeError('日志查询范围无效')
+    }
+    return { entries: getLogEntries(limit, sinceId), settings: getLogSettings(), health: getLogWriteHealth() }
+  })
+
+  ipcMain.handle('log:clear', async () => {
+    try {
+      return { ok: true, ...await clearLogFiles() }
+    } catch (error) {
+      log.error('log:clear', error)
+      return { ok: false, error: '日志未能全部清空，请检查文件占用和目录权限后重试' }
+    }
+  })
+
+  ipcMain.handle('log:open-dir', async () => {
+    try {
+      const dir = validatePath(getLogDir() || LOG_DIR)
+      if (!isPathInside(dir, LOG_DIR)) return { ok: false, error: '日志目录无效' }
+      if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+      const err = await require('electron').shell.openPath(dir)
+      if (err) throw new Error(err)
+      return { ok: true }
+    } catch (error) {
+      log.error('log:open-dir', error)
+      return { ok: false, error: '打开日志目录失败，请检查目录权限' }
+    }
+  })
+
+  ipcMain.handle('log:export', async () => {
+    try {
+      const text = getLogExportText(5000)
+      if (!text) return { success: false, error: '当前没有可导出的日志' }
+      const { dialog } = require('electron')
+      const now = new Date()
+      const pad = (n: number) => String(n).padStart(2, '0')
+      const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
+      const result = await dialog.showSaveDialog({
+        title: '导出应用日志',
+        defaultPath: `ainovel-logs-${stamp}.log`,
+        filters: [{ name: '日志文件', extensions: ['log', 'txt'] }],
+      })
+      if (result.canceled) return { success: false, canceled: true }
+      if (!result.filePath) return { success: false, error: '未获取到日志保存位置，请重试' }
+      atomicWriteFileSync(result.filePath, text)
+      const lines = text.split('\n').length - 1
+      log.info('应用日志已导出', { lines })
+      return { success: true, lines }
+    } catch (error) {
+      log.error('log:export', error)
+      return { success: false, error: '导出日志失败，请检查保存位置或写入权限' }
+    }
+  })
+
+  ipcMain.handle('log:write', async (_e: Electron.IpcMainInvokeEvent, items: unknown) => ingestRendererLogs(items))
 
   // ── 模型管理 ──
   ipcMain.handle('fetch-models', async (_e: Electron.IpcMainInvokeEvent, baseUrl: string, apiKey: string, protocol: string) => {
@@ -501,11 +696,11 @@ ${navItems}
     const { dialog } = require('electron')
     const result = await dialog.showOpenDialog({ properties: ['openFile'], title: '选择封面图片', filters: [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp'] }] })
     if (result.canceled || result.filePaths.length === 0) return null
+    allowPathForSession(result.filePaths[0])
     return result.filePaths[0]
   })
 
   ipcMain.handle('save-book-cover', async (_e: Electron.IpcMainInvokeEvent, id: string, imagePath: string) => {
-    const { validateBookId } = require('../path-validator')
     try { validateBookId(id) } catch { return false }
     const { join: pJoin } = require('path')
     const dir = pJoin(GUI_DATA_DIR, 'books', id)
@@ -529,7 +724,6 @@ ${navItems}
   })
 
   ipcMain.handle('get-book-cover', async (_e: Electron.IpcMainInvokeEvent, id: string) => {
-    const { validateBookId } = require('../path-validator')
     try { validateBookId(id) } catch { return null }
     const { join: pJoin } = require('path')
     const dir = validatePath(pJoin(GUI_DATA_DIR, 'books', id))
@@ -549,7 +743,7 @@ ${navItems}
   ipcMain.handle('check-update', async () => {
     try {
       const apiUrl = `https://api.github.com/repos/${RELEASE_REPO}/releases/latest`
-      const apiResp = await fetch(apiUrl, { headers: { 'Accept': 'application/vnd.github.v3+json', 'User-Agent': 'ainovel-gui' }, signal: AbortSignal.timeout(10000) })
+      const apiResp = await fetch(apiUrl, { headers: { 'Accept': 'application/vnd.github.v3+json', 'User-Agent': 'ainovel-gui' }, redirect: 'error', signal: AbortSignal.timeout(10000) })
       if (!apiResp.ok) return { available: false, error: '无法获取最新版本信息 (HTTP ' + apiResp.status + ')' }
       const release = await apiResp.json()
       const latestVersion = (release.tag_name || '').replace(/^v/, '') || '0.0.0'
@@ -558,48 +752,108 @@ ${navItems}
       let download = null
       try {
         const manifestUrl = `https://github.com/${RELEASE_REPO}/releases/download/v${latestVersion}/download.json`
-        const manifestResp = await fetch(manifestUrl, { signal: AbortSignal.timeout(5000) })
-        if (manifestResp.ok) {
-          const manifest = await manifestResp.json()
-          const platform = os.platform() === 'darwin' ? 'mac' : os.platform() === 'win32' ? 'win' : 'linux'
-          download = manifest.downloads?.[`${platform}-${os.arch()}`]
+        if (validateDownloadUrl(manifestUrl)) {
+          const { response: manifestResp } = await fetchUpdateResponse(manifestUrl, 5000)
+          if (manifestResp.ok) {
+            const manifest = await manifestResp.json()
+            const platform = os.platform() === 'darwin' ? 'mac' : os.platform() === 'win32' ? 'win' : 'linux'
+            download = manifest.downloads?.[`${platform}-${os.arch()}`]
+          }
         }
       } catch { /* manifest not available, show version info only */ }
+      const safeUrl = typeof download?.url === 'string' && validateDownloadUrl(download.url) ? download.url : ''
+      const rawSha = typeof download?.sha256 === 'string' ? download.sha256.trim().toLowerCase() : ''
+      const safeSha = /^[a-f0-9]{64}$/.test(rawSha) ? rawSha : ''
       return {
         available,
         currentVersion: APP_VERSION,
         latestVersion,
-        url: download?.url || '',
+        url: safeUrl,
         notes: release.body || '',
         releaseDate: release.published_at || '',
-        size: download?.size || 0,
-        sha256: download?.sha256 || '',
+        size: Number(download?.size) || 0,
+        sha256: safeSha,
       }
     } catch (e: any) { return { available: false, error: e.message || '检查更新失败' } }
   })
 
   ipcMain.handle('download-update', async (_e: Electron.IpcMainInvokeEvent, url: string, expectedSha256: string) => {
+    let tempPath = ''
     try {
       if (!validateDownloadUrl(url)) return { success: false, error: `URL 不在白名单内，仅允许 https://github.com/${RELEASE_REPO}/releases/download/ 路径` }
+      const expected = typeof expectedSha256 === 'string' ? expectedSha256.trim().toLowerCase() : ''
+      if (!/^[a-f0-9]{64}$/.test(expected)) return { success: false, error: '缺少有效的 SHA256 校验值' }
       const crypto = require('crypto')
       const destDir = require('electron').app.getPath('downloads')
-      const filename = url.split('/').pop() || 'ainovel-update'
+      const parsedUrl = new URL(url)
+      let filename = ''
+      try { filename = decodeURIComponent(parsedUrl.pathname.split('/').pop() || '') } catch { filename = '' }
+      if (!filename || filename === '.' || filename === '..' || /[\\/:*?"<>|\0]/.test(filename)) {
+        return { success: false, error: '更新包文件名无效' }
+      }
       const destPath = join(destDir, filename)
-      const response = await fetch(url, { signal: AbortSignal.timeout(600000) })
+      tempPath = `${destPath}.part-${process.pid}-${Date.now()}`
+      const { response } = await fetchUpdateResponse(url, 600000)
       if (!response.ok) return { success: false, error: 'HTTP ' + response.status }
       if (!response.body) return { success: false, error: '下载响应无内容' }
       const totalSize = parseInt(response.headers.get('content-length') || '0')
-      const chunks: Buffer[] = []; let downloaded = 0
       const body = response.body as any
-      for await (const chunk of body) { chunks.push(Buffer.from(chunk)); downloaded += chunk.length; if (state.mainWindow && !state.mainWindow.isDestroyed()) state.mainWindow.webContents.send('download-progress', { percent: totalSize > 0 ? Math.round((downloaded / totalSize) * 100) : 0, bytesPerSecond: 0, downloaded, total: totalSize }) }
-      const fileBuffer = Buffer.concat(chunks)
-      atomicWriteFileSync(destPath, fileBuffer)
-      if (expectedSha256) {
-        const actualHash = crypto.createHash('sha256').update(fileBuffer).digest('hex')
-        if (actualHash !== expectedSha256.toLowerCase()) { unlinkSync(destPath); return { success: false, error: 'SHA256 校验失败' } }
+      const hash = crypto.createHash('sha256')
+      const stream = createWriteStream(tempPath)
+      let streamError: Error | null = null
+      stream.on('error', (err: Error) => { streamError = err })
+      const writeChunk = (buf: Buffer) => new Promise<void>((resolve, reject) => {
+        if (streamError) { reject(streamError); return }
+        if (stream.write(buf)) { resolve(); return }
+        const onDrain = () => { cleanup(); resolve() }
+        const onError = (err: Error) => { cleanup(); reject(err) }
+        const cleanup = () => {
+          stream.off('drain', onDrain)
+          stream.off('error', onError)
+        }
+        stream.once('drain', onDrain)
+        stream.once('error', onError)
+      })
+      let downloaded = 0
+      try {
+        for await (const chunk of body) {
+          const buf = Buffer.from(chunk)
+          downloaded += buf.length
+          if (downloaded > MAX_UPDATE_BYTES) throw new Error('更新包体积超出限制')
+          hash.update(buf)
+          await writeChunk(buf)
+          if (state.mainWindow && !state.mainWindow.isDestroyed()) {
+            state.mainWindow.webContents.send('download-progress', {
+              percent: totalSize > 0 ? Math.round((downloaded / totalSize) * 100) : 0,
+              bytesPerSecond: 0, downloaded, total: totalSize,
+            })
+          }
+        }
+        if (streamError) throw streamError
+        await new Promise<void>((resolve, reject) => {
+          const onError = (err: Error) => reject(err)
+          stream.once('error', onError)
+          stream.end(() => { stream.off('error', onError); resolve() })
+        })
+        if (streamError) throw streamError
+      } catch (e) {
+        stream.destroy()
+        throw e
       }
-      return { success: true, path: destPath, size: fileBuffer.length }
-    } catch (e: any) { return { success: false, error: e.message || '下载失败' } }
+      const actualHash = hash.digest('hex')
+      if (actualHash !== expected) {
+        try { unlinkSync(tempPath) } catch {}
+        tempPath = ''
+        return { success: false, error: 'SHA256 校验失败' }
+      }
+      if (existsSync(destPath)) unlinkSync(destPath)
+      renameSync(tempPath, destPath)
+      tempPath = ''
+      return { success: true, path: destPath, size: downloaded }
+    } catch (e: any) {
+      if (tempPath) { try { unlinkSync(tempPath) } catch {} }
+      return { success: false, error: e.message || '下载失败' }
+    }
   })
 
   ipcMain.handle('install-update', async (_e: Electron.IpcMainInvokeEvent, filePath: string) => {
@@ -612,6 +866,8 @@ ${navItems}
 
   // ── 数据备份与恢复 ──
   ipcMain.handle('backup-data', async () => {
+    const fs = require('fs')
+    let tempDir = ''
     try {
       const { ZipArchive: ArchiverClass } = require('archiver')
       const { dialog } = require('electron')
@@ -622,19 +878,51 @@ ${navItems}
         filters: [{ name: 'ZIP 压缩包', extensions: ['zip'] }],
       })
       if (result.canceled || !result.filePath) return { success: false, error: '取消' }
-      return new Promise<{ success: boolean; path?: string; error?: string }>((resolve) => {
-        const output = require('fs').createWriteStream(result.filePath!)
+      const outPath = result.filePath
+      tempDir = fs.mkdtempSync(join(os.tmpdir(), 'ainovel-backup-'))
+      const snapshotPath = join(tempDir, 'ainovel.db')
+      // 使用 SQLite 在线备份生成一致快照，避免直接打包运行中的 .db + WAL/SHM
+      await getDB().database.backup(snapshotPath)
+      const topEntries = fs.readdirSync(GUI_DATA_DIR, { withFileTypes: true })
+      return await new Promise<{ success: boolean; path?: string; error?: string }>((resolve) => {
+        let settled = false
+        const finish = (value: { success: boolean; path?: string; error?: string }) => {
+          if (settled) return
+          settled = true
+          if (tempDir) {
+            try { fs.rmSync(tempDir, { recursive: true, force: true }) } catch {}
+            tempDir = ''
+          }
+          resolve(value)
+        }
+        const output = fs.createWriteStream(outPath)
         const archive = new ArchiverClass({ zlib: { level: 6 } })
-        output.on('close', () => resolve({ success: true, path: result.filePath!, error: undefined }))
-        archive.on('error', (err: Error) => resolve({ success: false, error: err.message }))
+        output.on('close', () => finish({ success: true, path: outPath, error: undefined }))
+        output.on('error', (err: Error) => finish({ success: false, error: err.message }))
+        archive.on('error', (err: Error) => finish({ success: false, error: err.message }))
         archive.pipe(output)
-        archive.directory(GUI_DATA_DIR, 'ainovel-gui')
-        archive.finalize()
+        for (const entry of topEntries) {
+          if (entry.name === 'ainovel.db' || entry.name === 'ainovel.db-wal' || entry.name === 'ainovel.db-shm') continue
+          if (isRestoreMaterial(entry.name)) continue
+          const full = join(GUI_DATA_DIR, entry.name)
+          if (entry.isDirectory()) archive.directory(full, `ainovel-gui/${entry.name}`)
+          else if (entry.isFile()) archive.file(full, { name: `ainovel-gui/${entry.name}` })
+        }
+        archive.file(snapshotPath, { name: 'ainovel-gui/ainovel.db' })
+        archive.finalize().catch((err: Error) => finish({ success: false, error: err.message }))
       })
-    } catch (e: any) { return { success: false, error: e.message || '备份失败' } }
+    } catch (e: any) {
+      if (tempDir) { try { fs.rmSync(tempDir, { recursive: true, force: true }) } catch {} }
+      return { success: false, error: e.message || '备份失败' }
+    }
   })
 
+  let restoring = false
   ipcMain.handle('restore-data', async () => {
+    if (restoring) return { success: false, error: '正在恢复数据，请稍候' }
+    restoring = true
+    const fs = require('fs')
+    let tempDir = ''
     try {
       const { dialog } = require('electron')
       const result = await dialog.showOpenDialog({
@@ -644,40 +932,61 @@ ${navItems}
       })
       if (result.canceled || result.filePaths.length === 0) return { success: false, error: '取消' }
       const zipPath = result.filePaths[0]
-      // 解压前先备份当前数据库（以防恢复失败）
-      const backupName = `pre-restore-${Date.now()}.db`
-      const fs = require('fs')
-      const { join: pJoin } = require('path')
-      for (const suffix of ['', '-wal', '-shm']) {
-        const current = pJoin(GUI_DATA_DIR, `ainovel.db${suffix}`)
-        if (fs.existsSync(current)) fs.copyFileSync(current, pJoin(GUI_DATA_DIR, `${backupName}${suffix}`))
-      }
       const extract = require('extract-zip')
-      const tempDir = fs.mkdtempSync(pJoin(require('path').dirname(GUI_DATA_DIR), 'ainovel-restore-'))
-      try {
-        await extract(zipPath, {
-          dir: tempDir,
-          onEntry: (entry: any) => {
-            const name = String(entry.fileName || '').replace(/\\/g, '/')
-            if (!name.startsWith('ainovel-gui/') || name.includes('..') || name.startsWith('/') || name.includes('\0')) {
-              throw new Error('备份包包含非法路径')
-            }
-            if (entry.externalFileAttributes && ((entry.externalFileAttributes >>> 16) & 0o170000) === 0o120000) {
-              throw new Error('备份包不允许包含符号链接')
-            }
-          },
-        })
-        const srcDir = pJoin(tempDir, 'ainovel-gui')
-        if (!fs.existsSync(srcDir) || !fs.statSync(srcDir).isDirectory()) throw new Error('备份包格式无效')
-        if (state.db) { state.db.close(); state.db = null }
-        for (const entry of fs.readdirSync(srcDir)) fs.cpSync(pJoin(srcDir, entry), pJoin(GUI_DATA_DIR, entry), { recursive: true, force: true })
-      } finally {
-        fs.rmSync(tempDir, { recursive: true, force: true })
+      tempDir = fs.mkdtempSync(join(os.tmpdir(), 'ainovel-restore-'))
+      await extract(zipPath, {
+        dir: tempDir,
+        onEntry: (entry: any) => {
+          const name = String(entry.fileName || '').replace(/\\/g, '/')
+          if (!name.startsWith('ainovel-gui/') || name.includes('..') || name.startsWith('/') || name.includes('\0')) {
+            throw new Error('备份包包含非法路径')
+          }
+          if (entry.externalFileAttributes && ((entry.externalFileAttributes >>> 16) & 0o170000) === 0o120000) {
+            throw new Error('备份包不允许包含符号链接')
+          }
+        },
+      })
+      const srcDir = join(tempDir, 'ainovel-gui')
+      if (!fs.existsSync(srcDir) || !fs.statSync(srcDir).isDirectory()) throw new Error('备份包格式无效')
+      if (!fs.existsSync(join(srcDir, 'ainovel.db')) || !fs.statSync(join(srcDir, 'ainovel.db')).isFile()) {
+        throw new Error('备份包缺少 ainovel.db')
       }
-      state.db = null
-      getDB()
+
+      // 不能用 AppDatabase 验证空文件：它会按新库初始化，掩盖无效快照。
+      const Database = require('better-sqlite3')
+      const snapshot = new Database(join(srcDir, 'ainovel.db'), { readonly: true, fileMustExist: true })
+      try {
+        if (snapshot.pragma('quick_check', { simple: true }) !== 'ok' ||
+            !snapshot.prepare("SELECT value FROM _meta WHERE key = 'schema_version'").get() ||
+            !snapshot.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'books'").get()) {
+          throw new Error('备份数据库无效')
+        }
+      } catch (error) {
+        log.warn('restore-data:validate', error)
+        throw new Error('备份数据库无效，未替换现有数据')
+      } finally {
+        snapshot.close()
+      }
+
+      // 先停引擎，再对当前数据库做一致性在线备份
+      const { stopAinovelProcess } = require('./writing')
+      await stopAinovelProcess()
+      if (!fs.existsSync(GUI_DATA_DIR)) fs.mkdirSync(GUI_DATA_DIR, { recursive: true })
+      const preRestorePath = join(GUI_DATA_DIR, `pre-restore-${Date.now()}.db`)
+      await getDB().database.backup(preRestorePath)
+      if (state.ainovelProcess) throw new Error('创作引擎已重新启动，已取消恢复')
+      replaceSnapshot(GUI_DATA_DIR, srcDir, () => {
+        state.db?.close()
+        state.db = null
+      }, getDB, error => log.warn('restore-data:cleanup', error))
       return { success: true }
-    } catch (e: any) { return { success: false, error: e.message || '恢复失败' } }
+    } catch (e: any) {
+      log.error('restore-data', e)
+      return { success: false, error: e?.code ? '恢复失败，请检查备份文件和目录权限' : e?.message || '恢复失败' }
+    } finally {
+      restoring = false
+      if (tempDir) { try { fs.rmSync(tempDir, { recursive: true, force: true }) } catch (error) { log.warn('restore-data:cleanup-temp', error) } }
+    }
   })
 }
 

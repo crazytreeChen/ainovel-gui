@@ -3,6 +3,22 @@ import { describe, expect, it, vi } from 'vitest'
 import { EngineService } from '../../electron/engine-service'
 
 describe('EngineService.stop', () => {
+  it('does not grant a successful stop or release ownership when the child never exits', async () => {
+    vi.useFakeTimers()
+    try {
+      const service = new EngineService()
+      const proc = Object.assign(new EventEmitter(), { exitCode: null, kill: vi.fn(() => false) })
+      service.process = proc
+      const stopped = expect(service.stop()).rejects.toThrow('未能确认创作引擎已退出')
+      await vi.advanceTimersByTimeAsync(6000)
+      await stopped
+      expect(service.process).toBe(proc)
+      expect(proc.listenerCount('exit')).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('clears the kill escalation timer after an orderly exit', async () => {
     vi.useFakeTimers()
     const service = new EngineService()

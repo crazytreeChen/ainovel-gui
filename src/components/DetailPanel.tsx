@@ -105,7 +105,11 @@ export default function DetailPanel() {
                 </span>
               ))}
             </div>
-            <div className="text-dim text-xs mt-8">TOP 12 出场配角 · 点击角色管理查看完整生态</div>
+            <div className="text-dim text-xs mt-8 cursor-clickable"
+              style={{ color: 'var(--color-accent)' }}
+              onClick={() => id && navigate(`/books/${id}/characters?tab=eco`)}>
+              TOP 12 出场配角 · 查看完整配角生态 →
+            </div>
           </div>
         </div>
       )}

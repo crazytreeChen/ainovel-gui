@@ -15,6 +15,7 @@ const emptySnapshot: UISnapshot = {
   style: '',
   phase: 'init',
   flow: '',
+  runId: '',
   runtimeState: 'idle',
   isRunning: false,
   completedCount: 0,

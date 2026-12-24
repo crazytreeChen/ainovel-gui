@@ -5,6 +5,11 @@
  */
 
 import type { UISnapshot, EventItem } from '@/types'
+import type { LogEntry, LogSettings, LogWriteHealth, RendererLogItem } from './logs'
+export type { LogEntry, LogLevel, LogSettings, LogWriteHealth, RendererLogItem } from './logs'
+import type { ChapterVersion, OutlineEntry, OutlineSaveData, ProcessExitEvent, StoryCompass, StreamOutputEvent, VolumeOutline, WorkspaceSaveResult } from './workspace-save'
+export type { OutlineSaveData } from './workspace-save'
+
 export interface BookItem {
   id: string; name: string; style: string; phase: string; flow: string
   completedCount: number; totalWordCount: number; premise: string
@@ -17,11 +22,34 @@ export interface BookCreateParams {
 
 // ── 大纲 ──
 export interface OutlineData {
-  outline: any[]; layeredOutline: any[]; compass: any | null; premise: string
+  outline: OutlineEntry[]; layeredOutline: VolumeOutline[]; compass: StoryCompass | null; premise: string
+  syncPending: boolean
 }
 
-export interface OutlineSaveData {
-  outline?: any[]; layeredOutline?: any[]; compass?: any | null; premise?: string
+export interface RelationshipItem {
+  characterA: string; characterB: string; relation: string; chapter: number
+}
+
+export interface CastItem {
+  name: string; aliases: string[]; briefRole: string
+  firstSeenChapter: number; lastSeenChapter: number
+  appearanceCount: number; appearanceChapters: number[]; promoted: boolean
+}
+
+export interface TimelineEventItem {
+  chapter: number; time: string; event: string; characters: string[]; planned?: boolean
+}
+
+export interface ForeshadowItem {
+  id: string; description: string; plantedAt: number; status: string; resolvedAt?: number
+}
+
+export interface StateChangeItem {
+  chapter: number; entity: string; field: string; oldValue: string; newValue: string; reason: string
+}
+
+export interface BookTimelineData {
+  timeline: TimelineEventItem[]; foreshadow: ForeshadowItem[]; relationships: RelationshipItem[]; stateChanges: StateChangeItem[]
 }
 
 // ── 章节 ──
@@ -31,6 +59,7 @@ export interface ChapterItem {
 
 export interface ChapterDetail {
   num: number; content: string; draft: string; plan: any | null; title: string
+  pendingSync: ChapterVersion[]
 }
 
 // ── 角色 ──
@@ -59,12 +88,6 @@ export interface UpdateInfo {
 
 export interface DownloadProgress {
   percent: number; bytesPerSecond: number; downloaded: number; total: number
-}
-
-export interface ProcessExitEvent {
-  code: number | null
-  bookId: string
-  pendingUserConfirm?: boolean
 }
 
 export interface SearchResults {
@@ -114,29 +137,26 @@ export interface ElectronAPI {
 
   // 大纲
   getBookOutline: (id: string) => Promise<OutlineData | null>
-  saveBookOutline: (id: string, data: OutlineSaveData) => Promise<boolean>
+  saveBookOutline: (id: string, data: OutlineSaveData) => Promise<WorkspaceSaveResult>
+  retryBookOutlineSync: (id: string) => Promise<WorkspaceSaveResult>
 
   // 章节
   getBookChapters: (id: string) => Promise<ChapterItem[]>
   getBookChapter: (id: string, num: number) => Promise<ChapterDetail | null>
-  saveBookChapter: (id: string, num: number, content: string, title?: string) => Promise<boolean>
+  saveBookChapter: (id: string, num: number, content: string, title?: string, version?: ChapterVersion) => Promise<WorkspaceSaveResult>
 
   // 角色
   getBookCharacters: (id: string) => Promise<CharacterItem[]>
   saveBookCharacters: (id: string, chars: CharacterItem[]) => Promise<boolean>
 
   // 配角名册
-  getBookCast: (id: string) => Promise<any[]>
-  saveBookCast: (id: string, entries: any[]) => Promise<boolean>
+  getBookCast: (id: string) => Promise<CastItem[]>
 
   // 时间线
-  getBookTimeline: (id: string) => Promise<any>
-  saveBookTimeline: (id: string, data: any) => Promise<boolean>
+  getBookTimeline: (id: string) => Promise<BookTimelineData>
 
-  // 历史评审兼容 + 质量审查
-  getBookReviews: (id: string) => Promise<any[]>
+  // 质量审查
   getBookAudits: (id: string) => Promise<ChapterAuditItem[]>
-  saveBookReview: (id: string, review: any) => Promise<boolean>
 
   // 图片生成
   /** 图片接口格式：openai=标准 OpenAI 格式，agnes=Agnes AI 格式 */
@@ -151,7 +171,6 @@ export interface ElectronAPI {
 
   // 仿写画像
   getSimulationProfile: (id: string) => Promise<any>
-  saveSimulationProfile: (id: string, profile: any) => Promise<boolean>
 
   // 用户规则
   getUserRules: (id: string) => Promise<any>
@@ -167,17 +186,28 @@ export interface ElectronAPI {
   saveConfigValue: (key: string, value: any) => Promise<boolean>
   loadConfigValue: (key: string) => Promise<any>
 
+  // 应用日志
+  getLogConfig: () => Promise<{ settings: LogSettings; health: LogWriteHealth }>
+  setLogConfig: (patch: Partial<LogSettings>) => Promise<
+    { ok: true; settings: LogSettings } | { ok: false; settings: LogSettings; error: string }
+  >
+  getLogTail: (limit?: number, sinceId?: number) => Promise<{ entries: LogEntry[]; settings: LogSettings; health: LogWriteHealth }>
+  onLogEntry: (callback: (entry: LogEntry) => void) => () => void
+  writeLogs: (items: RendererLogItem[]) => Promise<number>
+  clearLogs: () => Promise<{ ok: true; removed: number; clearedThroughId: number } | { ok: false; error: string }>
+  openLogDir: () => Promise<{ ok: true } | { ok: false; error: string }>
+  exportLogs: () => Promise<{ success: true; lines: number } | { success: false; canceled: true } | { success: false; error: string }>
+
   // 快照/事件/章节
   getSnapshot: (bookId?: string) => Promise<UISnapshot>
   getEvents: (bookId?: string) => Promise<EventItem[]>
   clearEvents: () => Promise<boolean>
-  readChapter: (chapterNum: number, bookId?: string) => Promise<string>
   listChapters: (bookId?: string) => Promise<ChapterItem[]>
 
   // 创作控制
-  startWriting: (prompt: string, bookId?: string) => Promise<{ ok: boolean; error?: string }>
-  createBookAuto: (premise: string, style?: string) => Promise<{ book?: BookItem; error?: string | null }>
-  resumeWriting: (bookId: string) => Promise<{ ok: boolean; error?: string }>
+  startWriting: (prompt: string, bookId?: string, runId?: string) => Promise<{ ok: boolean; error?: string; runId?: string }>
+  createBookAuto: (premise: string, style?: string, runId?: string) => Promise<{ book?: BookItem; runId?: string; error?: string | null }>
+  resumeWriting: (bookId: string, runId?: string) => Promise<{ ok: boolean; error?: string; runId?: string }>
   sendInput: (text: string, bookId?: string) => Promise<boolean>
   pauseWriting: () => Promise<boolean>
   stopWriting: () => Promise<boolean>
@@ -196,13 +226,10 @@ export interface ElectronAPI {
   selectDirectory: () => Promise<string | null>
   scanWorkspace: (dir: string) => Promise<any>
   importWorkspace: (dir: string) => Promise<any>
-  setDirectory: (dir: string) => Promise<boolean>
-  getDirectory: () => Promise<string>
   openDirectory: (dir: string) => Promise<void>
 
   // 系统
   checkBinary: () => Promise<BinaryInfo>
-  debugDb: () => Promise<any>
 
   // 世界观/风格规则
   getWorldRules: (id: string) => Promise<any[]>
@@ -212,17 +239,13 @@ export interface ElectronAPI {
 
   // 运行元/用量
   getRunMeta: (id: string) => Promise<any>
-  saveRunMeta: (id: string, meta: any) => Promise<boolean>
   getUsageStats: (id: string) => Promise<any>
-  saveUsageStats: (id: string, stats: any) => Promise<boolean>
 
   // 摘要
   getBookSummaries: (id: string) => Promise<any[]>
-  saveBookSummaries: (id: string, summaries: any[]) => Promise<boolean>
 
   // 用户指令
   getUserDirectives: (id: string) => Promise<any[]>
-  saveUserDirectives: (id: string, directives: any[]) => Promise<boolean>
 
   // 全局搜索
   searchBook: (id: string, query: string) => Promise<SearchResults>
@@ -230,12 +253,6 @@ export interface ElectronAPI {
   // 批量清洗
   previewCleanTitles: (id: string) => Promise<{ changes: CleanTitleChange[]; total: number; error?: string }>
   batchCleanTitles: (id: string) => Promise<{ cleaned: number; total: number; error?: string }>
-
-  // AI 批量生成标题
-  batchGenerateTitles: (id: string) => Promise<{
-    success: boolean; updated: number; total: number; error?: string
-    results?: { chapter: number; oldTitle: string; newTitle: string; error?: string }[]
-  }>
 
   // 质量审查修复 Agent
   batchAuditBook: (id: string, apply?: boolean, startChapter?: number, endChapter?: number, force?: boolean) => Promise<{
@@ -277,12 +294,12 @@ export interface ElectronAPI {
   // 事件监听
   onProcessExited: (callback: (data: ProcessExitEvent) => void) => () => void
   onSnapshotUpdate: (callback: (data: UISnapshot) => void) => () => void
-  onStreamOutput: (callback: (data: string) => void) => () => void
+  onStreamOutput: (callback: (data: StreamOutputEvent) => void) => () => void
   onRuntimeUpdate: (callback: () => void) => () => void
 
   // 规划完成事件（确认继续写作）
   onPlanningComplete: (callback: (data: { bookId: string }) => void) => () => void
-  confirmContinueWriting: (bookId: string) => Promise<{ ok: boolean; error?: string }>
+  confirmContinueWriting: (bookId: string, runId?: string) => Promise<{ ok: boolean; error?: string; runId?: string }>
 
   // 质量审查进度
   onAuditProgress: (callback: (data: { current: number; total: number; chapter: number; elapsed: number; remaining: number }) => void) => () => void

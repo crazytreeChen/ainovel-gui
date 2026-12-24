@@ -3,6 +3,8 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/crazytreeChen/ainovel-engine/internal/domain"
@@ -14,6 +16,76 @@ func TestSaveFoundationPersistsPlanningTier(t *testing.T) {
 	store := store.NewStore(dir)
 	if err := store.Init(); err != nil {
 		t.Fatalf("Init: %v", err)
+	}
+
+	func TestSaveFoundationRejectsInvalidContentWithoutChangingPlanningTier(t *testing.T) {
+		s := store.NewStore(t.TempDir())
+		if err := s.Init(); err != nil {
+			t.Fatalf("Init: %v", err)
+		}
+		if err := s.RunMeta.SetPlanningTier(domain.PlanningTierShort); err != nil {
+			t.Fatalf("SetPlanningTier: %v", err)
+		}
+		tool := NewSaveFoundationTool(s)
+		args, _ := json.Marshal(map[string]any{
+			"type": "characters", "content": `[{"name":"陆沉","traits":123}]`, "scale": "long",
+		})
+		if _, err := tool.Execute(context.Background(), args); err == nil {
+			t.Fatal("expected invalid characters to fail")
+		}
+		meta, err := s.RunMeta.Load()
+		if err != nil || meta == nil {
+			t.Fatalf("Load run meta: %v", err)
+		}
+		if meta.PlanningTier != domain.PlanningTierShort {
+			t.Fatalf("planning tier changed after failed save: %s", meta.PlanningTier)
+		}
+		if chars, err := s.Characters.Load(); err != nil || len(chars) != 0 {
+			t.Fatalf("characters changed after failed save: len=%d err=%v", len(chars), err)
+		}
+	}
+
+	func TestSaveFoundationRejectsWritingOutlineWithoutChangingPlanningTier(t *testing.T) {
+		s := completeBookSetup(t)
+		if err := s.RunMeta.SetPlanningTier(domain.PlanningTierLong); err != nil {
+			t.Fatalf("SetPlanningTier: %v", err)
+		}
+		tool := NewSaveFoundationTool(s)
+		args, _ := json.Marshal(map[string]any{
+			"type": "outline", "content": `[{"chapter":1,"title":"覆盖","core_event":"冲突","hook":"继续","scenes":[]}]`, "scale": "mid",
+		})
+		if _, err := tool.Execute(context.Background(), args); err == nil {
+			t.Fatal("expected outline replacement to be rejected while writing")
+		}
+		meta, err := s.RunMeta.Load()
+		if err != nil || meta == nil {
+			t.Fatalf("Load run meta: %v", err)
+		}
+		if meta.PlanningTier != domain.PlanningTierLong {
+			t.Fatalf("planning tier changed after rejected outline: %s", meta.PlanningTier)
+		}
+	}
+
+	func TestSaveFoundationReturnsErrorWhenProgressWriteCannotBeRead(t *testing.T) {
+		root := t.TempDir()
+		s := store.NewStore(root)
+		if err := s.Init(); err != nil {
+			t.Fatalf("Init: %v", err)
+		}
+		// 让 progress 路径无法作为文件读取，稳定模拟磁盘/权限导致的进度失败。
+		if err := os.Mkdir(filepath.Join(root, "meta", "progress.json"), 0o755); err != nil {
+			t.Fatalf("block progress path: %v", err)
+		}
+		tool := NewSaveFoundationTool(s)
+		args, _ := json.Marshal(map[string]any{
+			"type": "premise", "content": "# 测试书\n\n正文", "scale": "mid",
+		})
+		if _, err := tool.Execute(context.Background(), args); err == nil {
+			t.Fatal("expected progress read/write failure")
+		}
+		if meta, err := s.RunMeta.Load(); err != nil || meta != nil {
+			t.Fatalf("failed call should not persist planning tier: meta=%+v err=%v", meta, err)
+		}
 	}
 
 	tool := NewSaveFoundationTool(store)

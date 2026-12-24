@@ -38,7 +38,7 @@ func (t *SaveArcSummaryTool) Schema() map[string]any {
 		schema.Property("status", schema.String("当前状态（存活/受伤/失踪等）")).Required(),
 		schema.Property("power", schema.String("能力变化")),
 		schema.Property("motivation", schema.String("当前动机")).Required(),
-		schema.Property("relations", schema.String("关键关系变化")),
+		schema.Property("relations", schema.String("关键关系变化（叙事摘要，不写入关系图谱账本）")),
 	)
 	voiceSchema := schema.Object(
 		schema.Property("name", schema.String("角色名")).Required(),

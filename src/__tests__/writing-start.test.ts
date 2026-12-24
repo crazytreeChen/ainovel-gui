@@ -19,7 +19,8 @@ function setup(existingPaths: string[] = ['/engine', '/workspace']) {
     existsSync: (path: string) => availablePaths.includes(path),
     mkdirSync,
     getDefaultDirectory: () => '/documents',
-    log: { error: vi.fn() },
+    log: { error: vi.fn(), debug: vi.fn(), info: vi.fn() },
+    createRunId: () => '11111111-1111-4111-8111-111111111111',
   })
   return { state, service, engineService, writingProcess, runtimeSync, mkdirSync, proc }
 }
@@ -33,10 +34,19 @@ describe('createWritingStartService', () => {
     expect(started).toBe(true)
     expect(state).toMatchObject({
       outputDir: '/workspace', activeWritingBookId: 'book-1',
+      activeWritingRunId: '11111111-1111-4111-8111-111111111111',
       runtimeSyncBookId: 'book-1', runtimeSyncDir: '/workspace',
     })
-    expect(engineService.start).toHaveBeenCalledWith('/engine', ['--headless', '--config', '/config.json'], '/workspace')
-    expect(writingProcess.attach).toHaveBeenCalledWith(proc, 'start-writing', undefined)
+    expect(engineService.start).toHaveBeenCalledWith('/engine', ['--headless', '--config', '/config.json'], '/workspace', expect.any(Object))
+    expect(engineService.start.mock.calls[0][3]).toMatchObject({
+      AINOVEL_LOG_ENABLED: expect.any(String),
+      AINOVEL_LOG_LEVEL: expect.any(String),
+    })
+    expect(writingProcess.attach).toHaveBeenCalledWith(proc, 'start-writing', undefined, {
+      bookId: 'book-1',
+      runId: '11111111-1111-4111-8111-111111111111',
+      runtimeDir: '/workspace',
+    })
     expect(runtimeSync.start).toHaveBeenCalledOnce()
   })
 
@@ -58,7 +68,7 @@ describe('createWritingStartService', () => {
       label: 'resume-writing', normalizeOutput: true,
     })
 
-    expect(engineService.start).toHaveBeenCalledWith('/engine', [], 'C:\\workspace')
+    expect(engineService.start).toHaveBeenCalledWith('/engine', [], 'C:\\workspace', expect.any(Object))
     expect(state.outputDir).toBe('C:\\workspace')
   })
 
@@ -75,10 +85,11 @@ describe('createWritingStartService', () => {
       existsSync: (path: string) => ['/engine', '/workspace'].includes(path),
       mkdirSync: vi.fn(),
       getDefaultDirectory: () => '/documents',
-      log: { error: vi.fn() },
+      log: { error: vi.fn(), debug: vi.fn(), info: vi.fn() },
+      createRunId: () => '11111111-1111-4111-8111-111111111111',
     })
 
     expect(failingService.start({ bookId: 'book-1', args: [], label: 'start-writing' })).toBe(false)
-    expect(state).toMatchObject({ runtimeSyncBookId: '', runtimeSyncDir: '', lastWritingExitCode: -1 })
+    expect(state).toMatchObject({ runtimeSyncBookId: '', runtimeSyncDir: '', activeWritingRunId: '', lastWritingExitCode: -1 })
   })
 })

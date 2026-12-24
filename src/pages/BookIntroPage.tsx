@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import BookNavSidebar from '@/components/BookNavSidebar'
 import BookCover from '@/components/BookCover'
@@ -15,55 +15,71 @@ export default function BookIntroPage() {
   const [book, setBook] = useState<any>(null)
   const [chapters, setChapters] = useState<{ num: number; title: string; wordCount: number }[]>([])
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
   const [page, setPage] = useState(1)
   const [cleaning, setCleaning] = useState(false)
+  const loadSeqRef = useRef(0)
 
   useEffect(() => {
-    if (!id || !window.electronAPI) return
-    Promise.all([
-      window.electronAPI.listBooks(),
-      window.electronAPI.getBookChapters(id),
-    ]).then(([books, chs]) => {
+    void loadData()
+    return () => { loadSeqRef.current++ }
+  }, [id])
+
+  async function loadData() {
+    if (!id || !window.electronAPI) { setLoading(false); return }
+    const seq = ++loadSeqRef.current
+    setLoading(true)
+    setLoadError('')
+    try {
+      const [books, chs] = await Promise.all([
+        window.electronAPI.listBooks(),
+        window.electronAPI.getBookChapters(id),
+      ])
+      if (seq !== loadSeqRef.current) return
       const b = books.find((x: any) => x.id === id)
       if (b) setBook(b)
       setChapters(chs || [])
-      setLoading(false)
-    }).catch(() => setLoading(false))
-  }, [id])
+    } catch (e: any) {
+      if (seq === loadSeqRef.current) setLoadError(e?.message || '加载书籍信息失败')
+    } finally {
+      if (seq === loadSeqRef.current) setLoading(false)
+    }
+  }
 
   async function handleBatchCleanTitles() {
     if (!id || !window.electronAPI || cleaning) return
-    const preview = await window.electronAPI.previewCleanTitles(id)
-    if (preview.error) {
-      showToast(`清洗预览失败: ${preview.error}`, 'error')
-      return
-    }
-    if (preview.changes.length === 0) {
-      showToast('没有需要清洗的标题', 'info')
-      return
-    }
-    const sample = preview.changes.slice(0, 12).map(change => (
-      `#${change.chapter} ${change.oldTitle} -> ${change.newTitle}`
-    ))
-    if (preview.changes.length > sample.length) sample.push(`...另有 ${preview.changes.length - sample.length} 章`)
-    const confirmed = await confirmAction({
-      title: '确认清洗章节标题',
-      message: `将更新 ${preview.changes.length}/${preview.total} 章标题。此操作会写入数据库和章节文件。`,
-      confirmText: '开始清洗',
-      details: sample,
-    })
-    if (!confirmed) return
-    setCleaning(true)
     try {
+      const preview = await window.electronAPI.previewCleanTitles(id)
+      if (preview.error) {
+        showToast(`清洗预览失败: ${preview.error}`, 'error')
+        return
+      }
+      if (preview.changes.length === 0) {
+        showToast('没有需要清洗的标题', 'info')
+        return
+      }
+      const sample = preview.changes.slice(0, 12).map(change => (
+        `#${change.chapter} ${change.oldTitle} -> ${change.newTitle}`
+      ))
+      if (preview.changes.length > sample.length) sample.push(`...另有 ${preview.changes.length - sample.length} 章`)
+      const confirmed = await confirmAction({
+        title: '确认清洗章节标题',
+        message: `将更新 ${preview.changes.length}/${preview.total} 章标题。此操作会写入数据库和章节文件。`,
+        confirmText: '开始清洗',
+        details: sample,
+      })
+      if (!confirmed) return
+      setCleaning(true)
       const result = await window.electronAPI.batchCleanTitles(id)
       if (result.error) showToast(`清洗失败: ${result.error}`, 'error')
       else showToast(`清洗完成：${result.cleaned}/${result.total} 章标题已更新`, 'success')
       const chs = await window.electronAPI.getBookChapters(id)
       setChapters(chs || [])
     } catch (e: any) {
-      showToast('清洗失败: ' + (e.message || e), 'error')
+      showToast('清洗失败: ' + (e?.message || e), 'error')
+    } finally {
+      setCleaning(false)
     }
-    setCleaning(false)
   }
 
   const totalPages = Math.ceil(chapters.length / PAGE_SIZE)
@@ -81,6 +97,13 @@ export default function BookIntroPage() {
           <h2 className="mono text-accent m-0 text-lg">书籍简介</h2>
         </div>
 
+        {loadError && (
+          <div className="card mb-12 flex-row items-center gap-12 flex-shrink-0" style={{ borderColor: 'var(--color-error)' }}>
+            <span className="text-error text-sm flex-1">加载失败：{loadError}</span>
+            <button className="welcome-mode-btn text-xs" onClick={() => void loadData()}>重试</button>
+          </div>
+        )}
+
         {book && (
           <div className="card flex-row gap-16 mb-16 flex-shrink-0" style={{ padding: 16 }}>
             <BookCover bookId={id || ''} size="medium" />
@@ -93,6 +116,7 @@ export default function BookIntroPage() {
                 <button className="welcome-mode-btn active" onClick={() => navigate(`/books/${id}/workspace?mode=writing`)}>✍️ 开始创作</button>
                 <button className="welcome-mode-btn" onClick={() => navigate(`/books/${id}/outline`)}>📋 大纲</button>
                 <button className="welcome-mode-btn" onClick={() => navigate(`/books/${id}/characters`)}>👤 角色</button>
+                <button className="welcome-mode-btn" onClick={() => navigate(`/books/${id}/characters?tab=relations`)}>🔗 关系图谱</button>
                 <button className="welcome-mode-btn" onClick={() => navigate('/settings/models')}>⚙️ 模型</button>
                 <button className="welcome-mode-btn" onClick={() => navigate(`/books/${id}/reviews`)}>🔍 质量审查</button>
                 <button className="welcome-mode-btn" onClick={handleBatchCleanTitles} disabled={cleaning} style={{ borderColor: 'var(--color-accent)' }}>

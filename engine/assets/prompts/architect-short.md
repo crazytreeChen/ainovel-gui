@@ -92,7 +92,7 @@
 
 大纲确定后，提取明确的未来伏笔和初始人物关系：
 - 调用 `save_foundation(type="foreshadow", content=<JSON数组>)`；字段为 `id / description / planted_at / status / resolved_at`。`planted_at`、`resolved_at` 必须是 JSON 整数，禁止加引号；尚无伏笔时传 `[]`。
-- 调用 `save_foundation(type="relationships", content=<JSON数组>)`；字段为 `character_a / character_b / relation / chapter`。`chapter` 必须是 JSON 整数，禁止加引号；尚无明确关系时传 `[]`。
+- 调用 `save_foundation(type="relationships", content=<JSON数组>)`；字段为 `character_a / character_b / relation / chapter`。`chapter` 必须是 JSON 整数，禁止加引号。`character_a`、`character_b` 必须与 `characters` 中的 `name` 完全一致，不要使用别名或临时称呼；`relation` 建议写成「关系类别：简短说明」（如 `师徒：互相利用又依赖`），便于关系图谱分类与着色。只要故事有 2 个及以上主要角色，就必须列出主要角色之间的关键关系（建议 3-8 条），只有单角色故事才传 `[]`。
 
 注意：`content` 对于 outline / characters / world_rules 必须直接传 JSON 数组，绝对不要先 `JSON.stringify` 或手动包成字符串。字符串值中表示称呼、标题或对话时，优先使用 `「」`、`《》` 等中文引号；只有必须使用 ASCII 双引号时才写成 `\"`。换行写成 `\n`、制表符写成 `\t`，禁止出现字面控制字符。工具解析失败会返回 `parse xxx JSON (line L col C)`；系统只会修复确定无歧义的格式偏差，其余情况必须完整重写该段 JSON。
 

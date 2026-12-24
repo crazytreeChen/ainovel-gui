@@ -3,6 +3,25 @@ import { formatStreamOutput, splitStreamBlocks } from '@/lib/utils/streamFormat'
 import { useWritingStore } from '@/stores/useWritingStore'
 
 describe('formatStreamOutput', () => {
+  it('rejects output from another book or a stale run but preserves matching chunks in order', () => {
+    const { clearStreamOutput, beginStreamRun, acceptStreamOutput } = useWritingStore.getState()
+    beginStreamRun('11111111-1111-4111-8111-111111111111')
+    expect(acceptStreamOutput('book-1', {
+      bookId: 'book-2', runId: '11111111-1111-4111-8111-111111111111', chunk: { type: 'content', text: 'wrong' },
+    })).toBe(false)
+    expect(acceptStreamOutput('book-1', {
+      bookId: 'book-1', runId: '22222222-2222-4222-8222-222222222222', chunk: { type: 'content', text: 'stale' },
+    })).toBe(false)
+    acceptStreamOutput('book-1', {
+      bookId: 'book-1', runId: '11111111-1111-4111-8111-111111111111', chunk: { type: 'content', text: '第一段' },
+    })
+    acceptStreamOutput('book-1', {
+      bookId: 'book-1', runId: '11111111-1111-4111-8111-111111111111', chunk: { type: 'content', text: '第二段' },
+    })
+    expect(useWritingStore.getState().streamOutput).toEqual([{ type: 'content', text: '第一段第二段' }])
+    clearStreamOutput()
+  })
+
   it('formats streamed character fields and tier values in Chinese', () => {
     const output = formatStreamOutput([
       '✻ 设定',

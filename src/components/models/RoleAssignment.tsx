@@ -1,4 +1,5 @@
 import type { ProviderItem } from '@/pages/ModelsPage'
+import { isLocalProviderUrl } from '@/lib/utils/providerUrl'
 
 interface RoleAssignmentProps {
   roles: { key: string; label: string }[]
@@ -10,7 +11,7 @@ interface RoleAssignmentProps {
 
 export default function RoleAssignment({ roles, allItems, enabled, roleAssign, onChange }: RoleAssignmentProps) {
   const activeProvider = allItems.find(p => p.key === enabled)
-  const apiProviders = allItems.filter(p => p.apiKey)
+  const apiProviders = allItems.filter(p => p.apiKey || isLocalProviderUrl(p.baseUrl))
 
   return (
     <div style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius)', padding: 14, marginBottom: 24 }}>

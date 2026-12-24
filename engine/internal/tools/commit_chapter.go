@@ -66,7 +66,7 @@ func (t *CommitChapterTool) Schema() map[string]any {
 	relationshipSchema := schema.Object(
 		schema.Property("character_a", schema.String("角色 A")).Required(),
 		schema.Property("character_b", schema.String("角色 B")).Required(),
-		schema.Property("relation", schema.String("当前关系描述")).Required(),
+		schema.Property("relation", schema.String("当前关系描述，建议格式：关系类别：简短说明（如 师徒：互相戒备）")).Required(),
 	)
 	stateChangeSchema := schema.Object(
 		schema.Property("entity", schema.String("角色名或实体名")).Required(),
@@ -87,7 +87,7 @@ func (t *CommitChapterTool) Schema() map[string]any {
 		schema.Property("key_events", schema.Array("本章关键事件", schema.String(""))).Required(),
 		schema.Property("timeline_events", schema.Array("本章时间线事件", timelineSchema)),
 		schema.Property("foreshadow_updates", schema.Array("伏笔操作", foreshadowSchema)),
-		schema.Property("relationship_changes", schema.Array("关系变化", relationshipSchema)),
+		schema.Property("relationship_changes", schema.Array("本章确实发生变化的人物关系（角色名用正式名，无变化传空数组）", relationshipSchema)),
 		schema.Property("state_changes", schema.Array("角色/实体状态变化", stateChangeSchema)),
 		schema.Property("cast_intros", schema.Array("本章首次引入且后续可能再出现的次要角色简介（不含主角及 characters.json 已有角色）", schema.Object(
 			schema.Property("name", schema.String("角色名")).Required(),

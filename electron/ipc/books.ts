@@ -3,180 +3,129 @@ export {}
 /**
  * 书籍管理 IPC 处理器
  */
-const { state, getDB, GUI_DATA_DIR, home } = require('../context')
+const { state, getDB, GUI_DATA_DIR } = require('../context')
 const { createLogger } = require('../logger')
 const { validatePath, validateBookId } = require('../path-validator')
-const { join, resolve, sep } = require('path')
-const { existsSync, mkdirSync, readFileSync, readdirSync, copyFileSync, rmSync } = require('fs')
+const { join } = require('path')
+const { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, renameSync } = require('fs')
 
 const log = createLogger('ipc:books')
 
 
-/** 清理 books 下已无数据库记录的孤儿目录 */
-function cleanupOrphanBookDirs() {
-  const { readdirSync, rmSync, existsSync: fExists, statSync } = require('fs')
-  const { resolve: pathResolve, join: pJoin } = require('path')
-  let known = new Set<string>()
-  try {
-    const rows = getDB().listBooks() || []
-    for (const b of rows) if (b?.id) known.add(String(b.id))
-  } catch (e: any) {
-    log.error('cleanupOrphanBookDirs:list', e)
-    return { removed: [], errors: ['无法读取书籍列表'] }
-  }
-
-  const roots = [
-    pathResolve(join(GUI_DATA_DIR, 'books')),
-    pathResolve(join(home, '.ainovel-gui', 'books')),
-  ]
-  const seen = new Set<string>()
-  const removed: string[] = []
-  const errors: string[] = []
-
-  for (const root of roots) {
-    try {
-      if (!fExists(root)) continue
-      const keyRoot = process.platform === 'win32' ? root.toLowerCase() : root
-      if (seen.has(keyRoot)) continue
-      seen.add(keyRoot)
-      for (const name of readdirSync(root)) {
-        // 只处理 UUID 形式目录
-        if (!/^[0-9a-fA-F-]{8,64}$/.test(name)) continue
-        if (known.has(name)) continue
-        const full = pJoin(root, name)
-        try {
-          if (!statSync(full).isDirectory()) continue
-          rmSync(full, { recursive: true, force: true, maxRetries: 8, retryDelay: 120 })
-          removed.push(full)
-          log.info('cleanupOrphanBookDirs:removed', full)
-        } catch (e: any) {
-          errors.push((e && e.message) || String(e))
-          log.error('cleanupOrphanBookDirs:rm', e)
-        }
-      }
-    } catch (e: any) {
-      errors.push((e && e.message) || String(e))
-    }
-  }
-  return { removed, errors }
-}
-
 function register(ipcMain: Electron.IpcMain) {
   ipcMain.handle('list-books', () => {
     try {
-      try { cleanupOrphanBookDirs() } catch (e: any) { log.warn('list-books:orphan', e?.message || e) }
       return getDB().listBooks()
     } catch (e: any) { log.error('list-books', e); return [] }
   })
 
   ipcMain.handle('create-book', (_e: Electron.IpcMainInvokeEvent, name: string, style: string, phase: string, premise: string, tags: string) => {
+    if (typeof name !== 'string' || !name.trim()) throw new Error('书籍名称不能为空')
+    const bookName = name.trim().slice(0, 200)
+    const pickText = (value: any, fallback = '') => typeof value === 'string' ? value.trim() : fallback
     const crypto = require('crypto')
     const id = crypto.randomUUID()
     const now = new Date().toISOString()
-    const book = { id, name, premise: premise || '', style: style || 'default', planning_tier: 'short', phase: phase || 'init', flow: 'writing', layered: false, total_word_count: 0, workspace_dir: null, tags: tags || '', created_at: now, updated_at: now, last_opened_at: now }
-    getDB().createBook(book)
-    const bookDir = join(home, '.ainovel-gui', 'books', id)
-    if (!existsSync(bookDir)) mkdirSync(bookDir, { recursive: true })
-    return { ...book, completedCount: 0 }
+    const book = {
+      id,
+      name: bookName,
+      premise: pickText(premise),
+      style: pickText(style, 'default') || 'default',
+      planning_tier: 'short',
+      phase: pickText(phase, 'init') || 'init',
+      flow: 'writing',
+      layered: false,
+      total_word_count: 0,
+      workspace_dir: null,
+      tags: pickText(tags),
+      created_at: now,
+      updated_at: now,
+      last_opened_at: now,
+    }
+    const bookDir = join(GUI_DATA_DIR, 'books', id)
+    const dirExisted = existsSync(bookDir)
+    if (!dirExisted) mkdirSync(bookDir, { recursive: true })
+    try {
+      getDB().createBook(book)
+    } catch (e) {
+      if (!dirExisted) {
+        try { rmSync(bookDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }) } catch {}
+      }
+      throw e
+    }
+    return { ...book, completedCount: 0, totalWordCount: 0 }
   })
 
-    ipcMain.handle('delete-book', async (_e: Electron.IpcMainInvokeEvent, id: string) => {
-    if (typeof id !== 'string' || !/^[0-9a-fA-F-]{8,64}$/.test(id)) {
-      throw new Error('无效的书籍 ID')
-    }
+  ipcMain.handle('delete-book', async (_e: Electron.IpcMainInvokeEvent, id: string) => {
+    if (typeof id !== 'string') throw new Error('无效的书籍 ID')
+    validateBookId(id)
 
-    // 若正在写这本书，先停引擎
-    if (state.activeWritingBookId === id && state.ainovelProcess) {
-      try { state.ainovelProcess.kill('SIGTERM') } catch {}
-      state.ainovelProcess = null
+    // 若正在写这本书，先停止内部引擎
+    if (state.activeWritingBookId === id) {
+      try {
+        const { stopAinovelProcess } = require('./writing')
+        if (typeof stopAinovelProcess === 'function') await stopAinovelProcess()
+      } catch (e: any) { log.warn('delete-book:stop-engine', e?.message || e) }
       state.activeWritingBookId = ''
     }
 
-    // 先删数据库
-    getDB().deleteBook(id)
-
-    // 强制删除托管目录 books/<id>（处理 junction：~/.ainovel-gui -> zayang）
-    const { rmSync, existsSync: fExists, realpathSync } = require('fs')
-    const { resolve: pathResolve } = require('path')
-    const candidates = [
-      join(GUI_DATA_DIR, 'books', id),
-      join(home, '.ainovel-gui', 'books', id),
-    ]
-    const seen = new Set<string>()
+    // 先把托管目录改名为临时目录，等数据库删除成功后再彻底清理；失败则还原目录
+    const dir = join(GUI_DATA_DIR, 'books', id)
     const removed: string[] = []
-    const errors: string[] = []
-
-    for (const dir of candidates) {
+    let tombstone = ''
+    if (existsSync(dir)) {
+      tombstone = `${dir}.deleting-${Date.now()}`
       try {
-        const abs = pathResolve(dir)
-        const key = process.platform === 'win32' ? abs.toLowerCase() : abs
-        if (seen.has(key)) continue
-        seen.add(key)
-        if (!fExists(abs)) continue
-        // 确认 basename 是 book id，防止误删
-        if (require('path').basename(abs) !== id) continue
-        rmSync(abs, { recursive: true, force: true, maxRetries: 8, retryDelay: 120 })
-        removed.push(abs)
-        log.info('delete-book:removed-dir', abs)
-        // 也尝试 realpath 后的路径（junction 另一端若仍残留）
-        try {
-          const real = realpathSync(abs)
-          if (real && real !== abs && fExists(real)) {
-            rmSync(real, { recursive: true, force: true, maxRetries: 8, retryDelay: 120 })
-            removed.push(real)
-            log.info('delete-book:removed-realpath', real)
-          }
-        } catch {}
+        renameSync(dir, tombstone)
       } catch (e: any) {
-        // 若 abs 已在 rm 中被删掉，realpath 会失败，可忽略
-        const msg = e?.message || String(e)
-        // ENOENT 不算失败
-        if (!/ENOENT|no such file/i.test(msg)) {
-          errors.push(msg)
-          log.error('delete-book:rm', msg)
+        const message = e?.message || String(e)
+        log.error('delete-book:rename', message)
+        throw new Error('删除书籍目录失败，数据库记录未删除: ' + message)
+      }
+    }
+
+    try {
+      getDB().deleteBook(id)
+    } catch (e: any) {
+      if (tombstone && existsSync(tombstone)) {
+        try { renameSync(tombstone, dir) } catch (renameError: any) {
+          log.error('delete-book:restore-dir', renameError?.message || renameError)
         }
       }
+      throw e
     }
 
-    // 再扫一遍确认
-    for (const dir of candidates) {
-      if (fExists(pathResolve(dir))) {
-        errors.push('文件夹仍存在: ' + dir)
-      }
-    }
-
-    if (errors.length) {
-      // 再试一次孤儿清理
+    if (tombstone) {
       try {
-        const orphan = cleanupOrphanBookDirs()
-        removed.push(...(orphan.removed || []))
-      } catch {}
-      if (errors.length && removed.length === 0) {
-        throw new Error('书籍记录已删除，但文件夹未删干净: ' + errors[0])
+        rmSync(tombstone, { recursive: true, force: true, maxRetries: 8, retryDelay: 120 })
+        removed.push(dir)
+        log.info('delete-book:removed-dir', dir)
+      } catch (e: any) {
+        const message = e?.message || String(e)
+        log.error('delete-book:cleanup', message)
+        return { ok: false, removed, errors: [`书籍记录已删除，但残留临时目录清理失败: ${tombstone}`] }
       }
     }
 
-    // 顺手清掉其它已不在库里的 books 残留目录
-    try {
-      const orphan = cleanupOrphanBookDirs()
-      for (const p of (orphan.removed || [])) {
-        if (!removed.includes(p)) removed.push(p)
-      }
-      for (const e of (orphan.errors || [])) errors.push(e)
-    } catch (e: any) {
-      log.error('delete-book:orphan-cleanup', e)
-    }
-
-    return { ok: true, removed, errors }
+    return { ok: true, removed, errors: [] }
   })
 
   ipcMain.handle('get-book', (_e: Electron.IpcMainInvokeEvent, id: string) => {
-    return getDB().getBook(id)
+    try {
+      validateBookId(id)
+      return getDB().getBook(id)
+    } catch (e: any) { log.warn('get-book', e?.message || e); return null }
   })
 
   ipcMain.handle('update-book', (_e: Electron.IpcMainInvokeEvent, id: string, fields: Record<string, any>) => {
-    try { getDB().updateBook(id, fields); return true }
-    catch (e: any) { log.error('update-book', e); return false }
+    try {
+      validateBookId(id)
+      if (!fields || typeof fields !== 'object' || Array.isArray(fields)) return false
+      // workspace_dir 由主进程内部控制，禁止渲染进程通过编辑接口改写
+      const safeFields = { ...fields }
+      delete safeFields.workspace_dir
+      return !!getDB().updateBook(id, safeFields)
+    } catch (e: any) { log.error('update-book', e); return false }
   })
 
   ipcMain.handle('get-book-dir', async (_e: Electron.IpcMainInvokeEvent, id: string) => {
@@ -189,19 +138,6 @@ function register(ipcMain: Electron.IpcMain) {
   })
 
   ipcMain.handle('get-gui-data-dir', async () => GUI_DATA_DIR)
-
-  ipcMain.handle('debug-db', async () => {
-    try {
-      const myDB = getDB()
-      const bookCount = myDB.listBooks().length
-      const dbPath = join(GUI_DATA_DIR, 'ainovel.db')
-      const exists = existsSync(dbPath)
-      const size = exists ? readFileSync(dbPath).length : 0
-      return { path: dbPath, exists, size, bookCount, home }
-    } catch (e: any) {
-      return { error: e.message || String(e) }
-    }
-  })
 
   // ── 扫描/导入工作目录 ──
   ipcMain.handle('scan-workspace', async (_e: Electron.IpcMainInvokeEvent, dir: string) => {
@@ -231,6 +167,7 @@ function register(ipcMain: Electron.IpcMain) {
 
   ipcMain.handle('import-workspace', async (_e: Electron.IpcMainInvokeEvent, dir: string) => {
     // Full import logic - preserved from original main.ts
+    let destDir = ''
     try {
       dir = validatePath(dir)
       const crypto = require('crypto')
@@ -242,7 +179,7 @@ function register(ipcMain: Electron.IpcMain) {
       const style = bookJson?.style || progress?.style || 'default'
       const phase = progress?.phase || 'init'
       // 始终落到托管目录 books/<新id>，删除时才能干净清掉
-      const destDir = join(GUI_DATA_DIR, 'books', id)
+      destDir = join(GUI_DATA_DIR, 'books', id)
       if (!existsSync(destDir)) mkdirSync(destDir, { recursive: true })
       try {
         require('fs').cpSync(dir, destDir, { recursive: true, force: true })
@@ -291,7 +228,13 @@ function register(ipcMain: Electron.IpcMain) {
         }
       } catch (e: any) { log.error('import-workspace:sync', e) }
       return { ...book, completedCount: progress?.completedChapters?.length || 0 }
-    } catch (e: any) { log.error('import-workspace', e); return null }
+    } catch (e: any) {
+      if (destDir) {
+        try { rmSync(destDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }) } catch {}
+      }
+      log.error('import-workspace', e)
+      return null
+    }
   })
 }
 

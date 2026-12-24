@@ -7,6 +7,7 @@ export interface UISnapshot {
   style: string
   phase: string
   flow: string
+  runId: string
   runtimeState: string
   isRunning: boolean
   completedCount: number

@@ -1,4 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron'
+import type { LogEntry, LogSettings, RendererLogItem } from '../src/shared/logs'
+import type { ChapterVersion, OutlineSaveData, ProcessExitEvent, StreamOutputEvent } from '../src/shared/workspace-save'
 
 // 暴露给渲染进程的安全 API
 contextBridge.exposeInMainWorld('electronAPI', {
@@ -12,12 +14,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // 大纲管理
   getBookOutline: (id: string) => ipcRenderer.invoke('get-book-outline', id),
-  saveBookOutline: (id: string, data: any) => ipcRenderer.invoke('save-book-outline', id, data),
+  saveBookOutline: (id: string, data: OutlineSaveData) => ipcRenderer.invoke('save-book-outline', id, data),
+  retryBookOutlineSync: (id: string) => ipcRenderer.invoke('retry-book-outline-sync', id),
 
   // 章节管理
   getBookChapters: (id: string) => ipcRenderer.invoke('get-book-chapters', id),
   getBookChapter: (id: string, num: number) => ipcRenderer.invoke('get-book-chapter', id, num),
-  saveBookChapter: (id: string, num: number, content: string, title?: string) => ipcRenderer.invoke('save-book-chapter', id, num, content, title),
+  saveBookChapter: (id: string, num: number, content: string, title?: string, version: ChapterVersion = 'final') =>
+    ipcRenderer.invoke('save-book-chapter', id, num, content, title, version),
 
   // 角色管理
   getBookCharacters: (id: string) => ipcRenderer.invoke('get-book-characters', id),
@@ -25,16 +29,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // 配角名册
   getBookCast: (id: string) => ipcRenderer.invoke('get-book-cast', id),
-  saveBookCast: (id: string, entries: any[]) => ipcRenderer.invoke('save-book-cast', id, entries),
 
   // 时间线管理
   getBookTimeline: (id: string) => ipcRenderer.invoke('get-book-timeline', id),
-  saveBookTimeline: (id: string, data: any) => ipcRenderer.invoke('save-book-timeline', id, data),
 
-  // 历史评审兼容 + 质量审查
-  getBookReviews: (id: string) => ipcRenderer.invoke('get-book-reviews', id),
+  // 质量审查
   getBookAudits: (id: string) => ipcRenderer.invoke('get-book-audits', id),
-  saveBookReview: (id: string, review: any) => ipcRenderer.invoke('save-book-review', id, review),
 
   // 图片生成
   generateImage: (providerKey: string, model: string, prompt: string, options?: { size?: string; style?: string }) =>
@@ -49,7 +49,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // 仿写画像
   getSimulationProfile: (id: string) => ipcRenderer.invoke('get-simulation-profile', id),
-  saveSimulationProfile: (id: string, profile: any) => ipcRenderer.invoke('save-simulation-profile', id, profile),
 
   // 用户规则
   getUserRules: (id: string) => ipcRenderer.invoke('get-user-rules', id),
@@ -65,17 +64,30 @@ contextBridge.exposeInMainWorld('electronAPI', {
   saveConfigValue: (key: string, value: any) => ipcRenderer.invoke('save-config-value', key, value),
   loadConfigValue: (key: string) => ipcRenderer.invoke('load-config-value', key),
 
+  // 应用日志
+  getLogConfig: () => ipcRenderer.invoke('log:get-config'),
+  setLogConfig: (patch: Partial<LogSettings>) => ipcRenderer.invoke('log:set-config', patch),
+  getLogTail: (limit?: number, sinceId?: number) => ipcRenderer.invoke('log:get-tail', limit, sinceId),
+  onLogEntry: (callback: (entry: LogEntry) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, entry: LogEntry) => callback(entry)
+    ipcRenderer.on('log:entry', handler)
+    return () => { ipcRenderer.removeListener('log:entry', handler) }
+  },
+  writeLogs: (items: RendererLogItem[]) => ipcRenderer.invoke('log:write', items),
+  clearLogs: () => ipcRenderer.invoke('log:clear'),
+  openLogDir: () => ipcRenderer.invoke('log:open-dir'),
+  exportLogs: () => ipcRenderer.invoke('log:export'),
+
   // 快照和状态
   getSnapshot: (bookId?: string) => ipcRenderer.invoke('get-snapshot', bookId),
   getEvents: (bookId?: string) => ipcRenderer.invoke('get-events', bookId),
   clearEvents: () => ipcRenderer.invoke('clear-events'),
-  readChapter: (chapterNum: number, bookId?: string) => ipcRenderer.invoke('read-chapter', chapterNum, bookId),
   listChapters: (bookId?: string) => ipcRenderer.invoke('list-chapters', bookId),
 
   // 创作控制
-  startWriting: (prompt: string, bookId?: string) => ipcRenderer.invoke('start-writing', prompt, bookId),
-  createBookAuto: (premise: string, style?: string) => ipcRenderer.invoke('create-book-auto', premise, style),
-  resumeWriting: (bookId: string) => ipcRenderer.invoke('resume-writing', bookId),
+  startWriting: (prompt: string, bookId?: string, runId?: string) => ipcRenderer.invoke('start-writing', prompt, bookId, runId),
+  createBookAuto: (premise: string, style?: string, runId?: string) => ipcRenderer.invoke('create-book-auto', premise, style, runId),
+  resumeWriting: (bookId: string, runId?: string) => ipcRenderer.invoke('resume-writing', bookId, runId),
   sendInput: (text: string, bookId?: string) => ipcRenderer.invoke('send-input', text, bookId),
   pauseWriting: () => ipcRenderer.invoke('pause-writing'),
   stopWriting: () => ipcRenderer.invoke('stop-writing'),
@@ -94,8 +106,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
   selectDirectory: () => ipcRenderer.invoke('select-directory'),
   scanWorkspace: (dir: string) => ipcRenderer.invoke('scan-workspace', dir),
   importWorkspace: (dir: string) => ipcRenderer.invoke('import-workspace', dir),
-  setDirectory: (dir: string) => ipcRenderer.invoke('set-directory', dir),
-  getDirectory: () => ipcRenderer.invoke('get-directory'),
   openDirectory: (dir: string) => ipcRenderer.invoke('open-directory', dir),
 
   // 系统
@@ -104,12 +114,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // 批量操作
   previewCleanTitles: (id: string) => ipcRenderer.invoke('preview-clean-titles', id),
   batchCleanTitles: (id: string) => ipcRenderer.invoke('batch-clean-titles', id),
-  batchGenerateTitles: (id: string) => ipcRenderer.invoke('batch-generate-titles', id),
   batchAuditBook: (id: string, apply?: boolean, startChapter?: number, endChapter?: number, force?: boolean) =>
     ipcRenderer.invoke('batch-audit-book', id, apply, startChapter, endChapter, force),
-
-  // 调试
-  debugDb: () => ipcRenderer.invoke('debug-db'),
 
   // 世界观/风格规则
   getWorldRules: (id: string) => ipcRenderer.invoke('get-world-rules', id),
@@ -119,20 +125,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // 运行元信息/用量
   getRunMeta: (id: string) => ipcRenderer.invoke('get-run-meta', id),
-  saveRunMeta: (id: string, meta: any) => ipcRenderer.invoke('save-run-meta', id, meta),
   getUsageStats: (id: string) => ipcRenderer.invoke('get-usage-stats', id),
-  saveUsageStats: (id: string, stats: any) => ipcRenderer.invoke('save-usage-stats', id, stats),
 
   // 书籍编辑
   updateBook: (id: string, fields: any) => ipcRenderer.invoke('update-book', id, fields),
 
   // 摘要管理
   getBookSummaries: (id: string) => ipcRenderer.invoke('get-book-summaries', id),
-  saveBookSummaries: (id: string, summaries: any[]) => ipcRenderer.invoke('save-book-summaries', id, summaries),
 
   // 用户指令
   getUserDirectives: (id: string) => ipcRenderer.invoke('get-user-directives', id),
-  saveUserDirectives: (id: string, directives: any[]) => ipcRenderer.invoke('save-user-directives', id, directives),
 
   // 自动更新
   checkUpdate: () => ipcRenderer.invoke('check-update'),
@@ -152,8 +154,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   restoreData: () => ipcRenderer.invoke('restore-data'),
 
   // 事件监听
-  onProcessExited: (callback: (data: any) => void) => {
-    const handler = (_event: any, data: any) => callback(data)
+  onProcessExited: (callback: (data: ProcessExitEvent) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, data: ProcessExitEvent) => callback(data)
     ipcRenderer.on('process-exited', handler)
     return () => ipcRenderer.removeListener('process-exited', handler)
   },
@@ -162,8 +164,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('snapshot-update', handler)
     return () => ipcRenderer.removeListener('snapshot-update', handler)
   },
-  onStreamOutput: (callback: (data: string) => void) => {
-    const handler = (_event: any, data: string) => callback(data)
+  onStreamOutput: (callback: (data: StreamOutputEvent) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, data: StreamOutputEvent) => callback(data)
     ipcRenderer.on('stream-output', handler)
     return () => ipcRenderer.removeListener('stream-output', handler)
   },
@@ -181,7 +183,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('planning-complete', handler)
     return () => ipcRenderer.removeListener('planning-complete', handler)
   },
-  confirmContinueWriting: (bookId: string) => ipcRenderer.invoke('confirm-continue-writing', bookId),
+  confirmContinueWriting: (bookId: string, runId?: string) => ipcRenderer.invoke('confirm-continue-writing', bookId, runId),
 
   // 质量审查进度推送
   onAuditProgress: (callback: (data: { current: number; total: number; chapter: number; elapsed: number; remaining: number }) => void) => {

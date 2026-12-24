@@ -1,6 +1,8 @@
 /**
  * 书籍管理 + 配置
  */
+import { outlineSyncKey } from '../workspace-save'
+
 export function mixinBooks(proto: any) {
   proto.listBooks = function () {
     const rows = this.database.prepare(`
@@ -42,9 +44,11 @@ export function mixinBooks(proto: any) {
   }
 
   proto.deleteBook = function (id: string) {
-    const tables = ['progress', 'outline_entries', 'volumes', 'arcs', 'arc_chapters', 'compass', 'chapters', 'drafts', 'chapter_plans', 'summaries', 'characters_t', 'character_snapshots', 'cast_entries', 'timeline_events', 'foreshadow_entries', 'relationship_entries', 'state_changes', 'world_rules', 'style_rules', 'reviews', 'run_meta', 'usage_stats', 'user_rules', 'simulation_profiles', 'user_directives']
+    const tables = ['progress', 'outline_entries', 'volumes', 'arcs', 'arc_chapters', 'compass', 'chapters', 'drafts', 'chapter_plans', 'summaries', 'characters_t', 'character_snapshots', 'cast_entries', 'timeline_events', 'foreshadow_entries', 'relationship_entries', 'state_changes', 'world_rules', 'style_rules', 'reviews', 'chapter_audits', 'run_meta', 'usage_stats', 'user_rules', 'simulation_profiles', 'user_directives']
     const del = this.database.transaction(() => {
       for (const t of tables) this.database.prepare(`DELETE FROM ${t} WHERE book_id = ?`).run(id)
+      this.database.prepare('DELETE FROM config WHERE key = ?').run(outlineSyncKey(id))
+      this.database.prepare('DELETE FROM config WHERE instr(key, ?) = 1').run(`chapter_sync_pending:${id}:`)
       this.database.prepare('DELETE FROM books WHERE id = ?').run(id)
     })
     del()
@@ -52,23 +56,20 @@ export function mixinBooks(proto: any) {
 
   proto.updateBook = function (id: string, fields: Record<string, any>) {
     const update = this.database.transaction(() => {
-      const book = this.database.prepare('SELECT * FROM books WHERE id = ?').get(id) as any
-      if (!book) return false
       const allowed = ['name', 'premise', 'style', 'planning_tier', 'phase', 'flow', 'layered', 'total_word_count', 'workspace_dir', 'tags', 'last_opened_at']
-      const safeFields = Object.fromEntries(Object.entries(fields).filter(([key]) => allowed.includes(key)))
-      const merged = { ...book, ...safeFields, updated_at: new Date().toISOString() }
-      this.database.prepare(`INSERT OR REPLACE INTO books 
-        (id, name, premise, style, planning_tier, phase, flow, layered, total_word_count, workspace_dir, tags, created_at, updated_at, last_opened_at) 
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-        .run(
-          merged.id, merged.name || '', merged.premise || '',
-          merged.style || 'default', merged.planning_tier || 'short',
-          merged.phase || 'init', merged.flow || 'writing',
-          merged.layered ? 1 : 0, merged.total_word_count || 0,
-          merged.workspace_dir || '', merged.tags || '',
-          merged.created_at, merged.updated_at, merged.last_opened_at,
-        )
-      return true
+      const safeFields: Record<string, any> = Object.fromEntries(
+        Object.entries(fields || {}).filter(([key]) => allowed.includes(key)),
+      )
+      if (Object.prototype.hasOwnProperty.call(safeFields, 'layered')) {
+        safeFields.layered = safeFields.layered ? 1 : 0
+      }
+      const keys = Object.keys(safeFields)
+      const assignments = keys.map((key) => `${key} = ?`)
+      assignments.push('updated_at = ?')
+      const values = keys.map((key) => safeFields[key])
+      values.push(new Date().toISOString())
+      const result = this.database.prepare(`UPDATE books SET ${assignments.join(', ')} WHERE id = ?`).run(...values, id)
+      return result.changes > 0
     })
     return update()
   }

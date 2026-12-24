@@ -1,5 +1,5 @@
-import { useState, useEffect, useCallback } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useState, useEffect, useRef } from 'react'
+import type { OutlineEntry, ArcOutline, VolumeOutline, StoryCompass } from '@/shared/workspace-save'
 import BookNavSidebar from '@/components/BookNavSidebar'
 import { useBookId } from '@/hooks/useBookId'
 import { useExpandSet } from '@/hooks/useExpandSet'
@@ -9,14 +9,12 @@ import { DndContext, closestCenter, PointerSensor, useSensor, useSensors, type D
 import { SortableContext, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 
-interface OutlineEntry { chapter: number; title: string; coreEvent: string; hook: string; scenes: string[] }
-interface ArcOutline { index: number; title: string; goal: string; estimatedChapters?: number; chapters: OutlineEntry[] }
-interface VolumeOutline { index: number; title: string; theme: string; arcs: ArcOutline[] }
-interface StoryCompass { endingDirection: string; openThreads: string[]; estimatedScale: string; lastUpdated: number }
-
 export default function OutlinePage() {
   const id = useBookId()
-  const navigate = useNavigate()
+  return <OutlineEditor key={id} id={id} />
+}
+
+function OutlineEditor({ id }: { id: string }) {
   const [outline, setOutline] = useState<OutlineEntry[]>([])
   const [layered, setLayered] = useState<VolumeOutline[]>([])
   const [compass, setCompass] = useState<StoryCompass | null>(null)
@@ -26,6 +24,11 @@ export default function OutlinePage() {
   const expand = useExpandSet<number>([0])
   const [editing, setEditing] = useState<{ path: string; value: string } | null>(null)
   const [saving, setSaving] = useState(false)
+  const [loadError, setLoadError] = useState('')
+  const [attempt, setAttempt] = useState(0)
+  const [syncPending, setSyncPending] = useState(false)
+  const [savedLayered, setSavedLayered] = useState<VolumeOutline[]>([])
+  const mounted = useRef(false)
 
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 8 } }))
 
@@ -61,30 +64,53 @@ export default function OutlinePage() {
     }
   }
 
-  useEffect(() => { loadData() }, [id])
-
-  async function loadData() {
-    if (!id || !window.electronAPI) return
+  useEffect(() => {
+    let active = true
+    mounted.current = true
     setLoading(true)
-    const data = await window.electronAPI.getBookOutline(id)
-    if (data) {
-      setOutline(data.outline || [])
-      setLayered(data.layeredOutline || [])
-      setCompass(data.compass)
-      setPremise(data.premise || '')
-      if (data.layeredOutline?.length > 0) setMode('layered')
+    setLoadError('')
+    async function load() {
+      try {
+        if (!id || !window.electronAPI) throw new Error('作品不可用')
+        const data = await window.electronAPI.getBookOutline(id)
+        if (!active) return
+        if (!data) throw new Error('作品不存在')
+        setOutline(data.outline)
+        setLayered(data.layeredOutline)
+        setSavedLayered(data.layeredOutline)
+        setCompass(data.compass)
+        setPremise(data.premise)
+        setSyncPending(data.syncPending)
+        setMode(data.layeredOutline.length ? 'layered' : 'flat')
+      } catch {
+        if (active) setLoadError('无法读取这本书的大纲')
+      } finally {
+        if (active) setLoading(false)
+      }
     }
-    setLoading(false)
-  }
+    void load()
+    return () => { active = false; mounted.current = false }
+  }, [id, attempt])
 
-  async function handleSave() {
-    if (!id || !window.electronAPI) return
+  async function handleSave(retrySync = false) {
+    if (!id || !window.electronAPI || saving || loading || loadError) return
     setSaving(true)
-    await window.electronAPI.saveBookOutline(id, {
-      outline, layeredOutline: layered, compass, premise,
-    })
-    setSaving(false)
-    showToast('大纲已保存', 'success')
+    try {
+      const result = retrySync
+        ? await window.electronAPI.retryBookOutlineSync(id)
+        : await window.electronAPI.saveBookOutline(id, { outline, layeredOutline: layered, compass, premise })
+      if (!mounted.current) return
+      if (result.status !== 'failed') {
+        setSyncPending(result.status === 'sync-pending')
+        if (!retrySync) setSavedLayered(layered)
+      }
+      if (result.status === 'saved') showToast(retrySync ? '兼容文件已同步' : '大纲已保存', 'success')
+      else showToast(result.message, 'error')
+    } catch {
+      if (mounted.current) showToast('未能确认大纲保存或同步结果，请重试', 'error')
+    } finally {
+      if (mounted.current) setSaving(false)
+    }
   }
 
   function startEdit(path: string, currentValue: string) {
@@ -94,9 +120,10 @@ export default function OutlinePage() {
   function commitEdit(path: string, newValue: string) {
     setEditing(null)
     if (!newValue.trim()) return
+    const relativePath = path.startsWith('layered.') ? path.slice('layered.'.length) : path
     setLayered(prev => {
       const copy = JSON.parse(JSON.stringify(prev))
-      setValueAtPath(copy, path, newValue.trim())
+      setValueAtPath(copy, relativePath, newValue.trim())
       return copy
     })
   }
@@ -199,7 +226,7 @@ export default function OutlinePage() {
             <div className="ml-auto flex-row gap-8">
               <button className={`welcome-mode-btn ${mode === 'flat' ? 'active' : ''}`} onClick={() => setMode('flat')}>扁平</button>
               <button className={`welcome-mode-btn ${mode === 'layered' ? 'active' : ''}`} onClick={() => setMode('layered')}>分层</button>
-              <button className="welcome-mode-btn active text-xs" onClick={handleSave} disabled={saving}>
+              <button className="welcome-mode-btn active text-xs" onClick={() => void handleSave()} disabled={saving || !!loadError || savedLayered === layered}>
                 {saving ? '保存中...' : '保存大纲'}
               </button>
             </div>
@@ -211,6 +238,18 @@ export default function OutlinePage() {
               <div className="text-dim text-sm" style={{ lineHeight: 1.6, maxHeight: 60, overflow: 'hidden' }}>{premise}</div>
             </div>
           )}
+
+          {loadError && (
+            <div className="card mb-12 flex-row items-center gap-12 flex-shrink-0" style={{ borderColor: 'var(--color-error)' }}>
+              <span className="text-error text-sm flex-1">加载失败：{loadError}</span>
+              <button className="welcome-mode-btn text-xs" onClick={() => setAttempt(n => n + 1)}>重试</button>
+            </div>
+          )}
+
+          {syncPending && <div className="card mb-12 flex-row items-center gap-12" role="status">
+            <span className="flex-1">大纲已保存到主库，兼容文件待同步。</span>
+            <button className="welcome-mode-btn" disabled={saving} onClick={() => void handleSave(true)}>重试同步</button>
+          </div>}
 
           <div className="flex-1 scroll-y">
             {mode === 'flat' && (

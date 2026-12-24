@@ -3,6 +3,8 @@ import { useNavigate } from 'react-router-dom'
 import BookCover from '@/components/BookCover'
 import ImageViewer from '@/components/ImageViewer'
 import { getPhaseLabel } from '@/lib/utils/phaseLabel'
+import { showToast } from '@/components/Toast'
+import { useWritingStore } from '@/stores/useWritingStore'
 
 type Mode = 'quick' | 'detailed' | 'cocreate'
 
@@ -60,14 +62,18 @@ export default function NewBook() {
     setQuickError('')
     try {
       if (window.electronAPI) {
-        const result = await window.electronAPI.createBookAuto(quickPremise.trim(), quickStyle)
+        const runId = crypto.randomUUID()
+        useWritingStore.getState().beginStreamRun(runId)
+        const result = await window.electronAPI.createBookAuto(quickPremise.trim(), quickStyle, runId)
         if (result?.book?.id) {
           navigate(`/books/${result.book.id}/workspace?mode=writing`)
         } else {
+          useWritingStore.getState().clearStreamOutput()
           setQuickError(result?.error || '创建失败')
         }
       }
     } catch (e: any) {
+      useWritingStore.getState().clearStreamOutput()
       setQuickError(e.message || '创建失败')
     }
     setQuickCreating(false)
@@ -107,7 +113,14 @@ export default function NewBook() {
         if (book?.id) {
           setCreatedId(book.id)
           if (selectedImage) {
-            await window.electronAPI.saveBookCover(book.id, selectedImage)
+            try {
+              const saved = await window.electronAPI.saveBookCover(book.id, selectedImage)
+              if (saved !== true) {
+                showToast(typeof saved === 'string' ? `封面保存失败: ${saved}` : '封面保存失败', 'error')
+              }
+            } catch (e: any) {
+              showToast('封面保存失败: ' + (e?.message || e), 'error')
+            }
           }
           navigate('/')
         }
@@ -120,8 +133,12 @@ export default function NewBook() {
 
   const handleSelectCover = async () => {
     if (!window.electronAPI) return
-    const path = await window.electronAPI.selectCoverImage()
-    if (path) setSelectedImage(path)
+    try {
+      const path = await window.electronAPI.selectCoverImage()
+      if (path) setSelectedImage(path)
+    } catch (e: any) {
+      showToast('选择封面失败: ' + (e?.message || e), 'error')
+    }
   }
 
   async function handleGenerateCover() {

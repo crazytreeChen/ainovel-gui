@@ -108,7 +108,7 @@
 - `key_events`：关键事件
 - `timeline_events`：时间线事件
 - `foreshadow_updates`：伏笔操作，`plant` / `advance` / `resolve`
-- `relationship_changes`：人物关系变化
+- `relationship_changes`：本章确实改变人物关系、立场或信任时填写，每项 `{character_a, character_b, relation}`。角色名必须使用 `characters.json` 或已记录配角名册中的正式名，不要用别名或临时称呼；`relation` 建议写成「关系类别：当前状态」（如 `师徒：开始信任但仍有保留`），便于关系图谱分类。没有关系变化时传 `[]`，不要硬编。
 - `state_changes`：角色或实体状态变化
 - `cast_intros`：本章首次引入的次要角色简介数组，每个 `{name, brief_role}`。详见上方"配角连续性"段。
 - `hook_type`：`crisis` / `mystery` / `desire` / `emotion` / `choice`

@@ -3,6 +3,59 @@ import { useBookStore } from '@/stores/useAppStore'
 import { FLOW_LABELS, AGENT_DISPLAY, AGENT_COLORS, AGENT_TASK_LABELS } from '@/types'
 import { getPhaseLabel } from '@/lib/utils/phaseLabel'
 
+interface DailyWordsRecord {
+  date: string
+  lastTotal: number
+  words: number
+  bookName?: string
+  /** 近 7 日每日净新增字数，用于本周目标进度 */
+  history?: Record<string, number>
+}
+
+const WEEK_HISTORY_DAYS = 7
+
+function recentDateKeys(base = new Date()): Set<string> {
+  const keys = new Set<string>()
+  for (let i = 0; i < WEEK_HISTORY_DAYS; i++) {
+    const d = new Date(base.getFullYear(), base.getMonth(), base.getDate() - i)
+    keys.add(localDateKey(d))
+  }
+  return keys
+}
+
+function pruneHistory(history: Record<string, number> | undefined, validKeys: Set<string>): Record<string, number> {
+  const next: Record<string, number> = {}
+  if (!history) return next
+  for (const [key, value] of Object.entries(history)) {
+    if (validKeys.has(key) && typeof value === 'number' && Number.isFinite(value)) next[key] = Math.max(0, value)
+  }
+  return next
+}
+
+function localDateKey(date = new Date()): string {
+  const year = date.getFullYear()
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  return `${year}-${month}-${day}`
+}
+
+function readDailyWords(key: string): DailyWordsRecord | null {
+  try {
+    const raw = localStorage.getItem(key)
+    if (!raw) return null
+    const parsed = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object') return null
+    if (typeof parsed.date !== 'string' || typeof parsed.lastTotal !== 'number' || typeof parsed.words !== 'number') return null
+    return parsed as DailyWordsRecord
+  } catch {
+    return null
+  }
+}
+
+function writeDailyWords(key: string, record: DailyWordsRecord) {
+  try { localStorage.setItem(key, JSON.stringify(record)) } catch { /* localStorage 不可用时仅保留会话内统计 */ }
+}
+
 function formatNumber(n: number): string {
   if (n === 0) return '0'
   return n.toLocaleString()
@@ -56,15 +109,52 @@ function agentStateLabel(state: string): string {
 
 export default function StatusSidebar() {
   const snapshot = useBookStore((s) => s.snapshot)
+  const activeBookId = useBookStore((s) => s.activeBookId)
   const [dailyGoal, setDailyGoal] = useState(0)
+  const [weeklyGoal, setWeeklyGoal] = useState(0)
+  const [todayWords, setTodayWords] = useState(0)
+  const [weekWords, setWeekWords] = useState(0)
 
   useEffect(() => {
-    if (window.electronAPI) {
-      window.electronAPI.loadConfigValue('writing_daily_goal').then((v: number) => {
-        if (v) setDailyGoal(v)
-      })
-    }
+    if (!window.electronAPI) return
+    window.electronAPI.loadConfigValue('writing_daily_goal').then((v: number) => {
+      const goal = Number(v)
+      if (goal > 0) setDailyGoal(goal)
+    }).catch(() => {})
+    window.electronAPI.loadConfigValue('writing_weekly_goal').then((v: number) => {
+      const goal = Number(v)
+      if (goal > 0) setWeeklyGoal(goal)
+    }).catch(() => {})
   }, [])
+
+  useEffect(() => {
+    const total = Number(snapshot.totalWordCount) || 0
+    if (!activeBookId || !snapshot.novelName) return
+    const key = `ainovel:daily-words:${activeBookId}`
+    const today = localDateKey()
+    const record = readDailyWords(key)
+    const nameChanged = !!record?.bookName && record.bookName !== snapshot.novelName
+    const validKeys = recentDateKeys()
+    const history = pruneHistory(record?.history, validKeys)
+
+    let words = 0
+    if (record && record.date === today && !nameChanged) {
+      words = record.lastTotal !== total
+        ? Math.max(0, record.words + (total - record.lastTotal))
+        : record.words
+    }
+    history[today] = words
+
+    writeDailyWords(key, {
+      date: today,
+      lastTotal: total,
+      words,
+      bookName: snapshot.novelName,
+      history,
+    })
+    setTodayWords(words)
+    setWeekWords(Object.values(history).reduce((sum, value) => sum + value, 0))
+  }, [activeBookId, snapshot.novelName, snapshot.totalWordCount])
 
   const agents = snapshot.agents || []
   const activeAgents = agents.filter((a) => a.state !== 'idle')
@@ -93,20 +183,38 @@ export default function StatusSidebar() {
         <Field label="字数" value={formatNumber(snapshot.totalWordCount)} />
       </div>
 
-      {/* 写作目标进度 */}
-      {dailyGoal > 0 && snapshot.totalWordCount > 0 && (
+      {/* 写作目标进度（只统计当前书籍今日相对基线的净新增字数） */}
+      {dailyGoal > 0 && snapshot.novelName && (
         <div className="sidebar-section">
           <div className="sidebar-section-header">今日进度</div>
           <div className="flex-row items-center gap-8" style={{ fontSize: 12, marginTop: 4 }}>
             <div className="flex-1" style={{ height: 6, background: 'var(--color-surface-2)', borderRadius: 3, overflow: 'hidden' }}>
               <div style={{
-                width: `${Math.min(100, (snapshot.totalWordCount / dailyGoal) * 100)}%`, height: '100%',
-                background: snapshot.totalWordCount >= dailyGoal ? 'var(--color-success)' : 'var(--color-accent)',
+                width: `${Math.min(100, (todayWords / dailyGoal) * 100)}%`, height: '100%',
+                background: todayWords >= dailyGoal ? 'var(--color-success)' : 'var(--color-accent)',
                 borderRadius: 3, transition: 'width 0.3s',
               }} />
             </div>
             <span className="text-dim mono text-xs flex-shrink-0">
-              {formatNumber(snapshot.totalWordCount)} / {formatNumber(dailyGoal)}
+              {formatNumber(todayWords)} / {formatNumber(dailyGoal)}
+            </span>
+          </div>
+        </div>
+      )}
+
+      {weeklyGoal > 0 && snapshot.novelName && (
+        <div className="sidebar-section">
+          <div className="sidebar-section-header">本周进度</div>
+          <div className="flex-row items-center gap-8" style={{ fontSize: 12, marginTop: 4 }}>
+            <div className="flex-1" style={{ height: 6, background: 'var(--color-surface-2)', borderRadius: 3, overflow: 'hidden' }}>
+              <div style={{
+                width: `${Math.min(100, (weekWords / weeklyGoal) * 100)}%`, height: '100%',
+                background: weekWords >= weeklyGoal ? 'var(--color-success)' : 'var(--color-accent2)',
+                borderRadius: 3, transition: 'width 0.3s',
+              }} />
+            </div>
+            <span className="text-dim mono text-xs flex-shrink-0">
+              {formatNumber(weekWords)} / {formatNumber(weeklyGoal)}
             </span>
           </div>
         </div>

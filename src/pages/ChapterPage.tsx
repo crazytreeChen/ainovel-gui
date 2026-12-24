@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useLayoutEffect, useCallback, useRef } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import BookNavSidebar from '@/components/BookNavSidebar'
 import { useBookId } from '@/hooks/useBookId'
@@ -7,56 +7,101 @@ import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import ChapterDiff from '@/components/ChapterDiff'
 import { showToast } from '@/components/Toast'
+import type { ChapterVersion } from '@/shared/workspace-save'
 
 export default function ChapterPage() {
   const id = useBookId()
   const { num } = useParams<{ num: string }>()
-  const navigate = useNavigate()
-  const chapterNum = parseInt(num || '1', 10)
+  const chapterNum = Number(num || '1')
+  const [chapterList, setChapterList] = useState<{ num: number; title: string }[]>([])
+  const [chaptersLoading, setChaptersLoading] = useState(true)
+  useEffect(() => {
+    let active = true
+    if (!id || !window.electronAPI) { setChaptersLoading(false); return }
+    setChaptersLoading(true)
+    window.electronAPI.getBookChapters(id).then(rows => {
+      if (active) setChapterList(rows)
+    }).catch(() => {
+      if (active) showToast('读取章节目录失败，可使用上一章或下一章导航', 'error')
+    })
+      .finally(() => { if (active) setChaptersLoading(false) })
+    return () => { active = false }
+  }, [id])
+  if (!id || !window.electronAPI || !Number.isSafeInteger(chapterNum) || chapterNum < 1) {
+    return <div className="p-32"><BackButton /> 无法打开该章节</div>
+  }
+  return <ChapterEditor key={`${id}:${chapterNum}`} id={id} chapterNum={chapterNum}
+    chapterList={chapterList} chaptersLoading={chaptersLoading} onSavedTitle={title => {
+      setChapterList(prev => prev.map(item => item.num === chapterNum ? { ...item, title } : item))
+    }} />
+}
 
+function ChapterEditor({ id, chapterNum, chapterList, chaptersLoading, onSavedTitle }: {
+  id: string
+  chapterNum: number
+  chapterList: { num: number; title: string }[]
+  chaptersLoading: boolean
+  onSavedTitle: (title: string) => void
+}) {
+  const navigate = useNavigate()
   const [content, setContent] = useState('')
   const [draft, setDraft] = useState('')
   const [plan, setPlan] = useState<any>(null)
   const [chapterTitle, setChapterTitle] = useState('')
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
-  const [status, setStatus] = useState('')
+  const busy = useRef(false)
+  const mounted = useRef(false)
+  const [loadError, setLoadError] = useState('')
+  const [saveErrors, setSaveErrors] = useState<Partial<Record<ChapterVersion, string>>>({})
+  const [loadAttempt, setLoadAttempt] = useState(0)
   const [showDraft, setShowDraft] = useState(false)
   const [showPreview, setShowPreview] = useState(false)
   const [showDiff, setShowDiff] = useState(false)
-  const [chapterList, setChapterList] = useState<{ num: number; title: string }[]>([])
-  const [chaptersLoading, setChaptersLoading] = useState(true)
+  useLayoutEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
 
-  useEffect(() => { loadChapter(); loadChapterList() }, [id, chapterNum])
-
-  async function loadChapterList() {
-    if (!id || !window.electronAPI) return
-    setChaptersLoading(true)
-    const data = await window.electronAPI.getBookChapters(id)
-    setChapterList(data || [])
-    setChaptersLoading(false)
-  }
-
-  async function loadChapter() {
-    if (!id || !window.electronAPI) return
+  useEffect(() => {
+    let active = true
     setLoading(true)
-    const data = await window.electronAPI.getBookChapter(id, chapterNum)
-    if (data) {
-      setContent(data.content || '')
-      setDraft(data.draft || '')
-      setPlan(data.plan || null)
-      setChapterTitle(data.title || '')
-    }
-    setLoading(false)
-  }
+    setLoadError('')
+    window.electronAPI.getBookChapter(id, chapterNum).then(data => {
+      if (!active) return
+      setContent(data?.content ?? '')
+      setDraft(data?.draft ?? '')
+      setPlan(data?.plan ?? null)
+      setChapterTitle(data?.title ?? '')
+      setSaveErrors(Object.fromEntries((data?.pendingSync ?? []).map(v => [v, '主库已保存，Markdown 文件待同步，请再次保存。'])))
+    }).catch(() => {
+      if (active) setLoadError('读取章节失败，未启用保存。请重试。')
+    }).finally(() => { if (active) setLoading(false) })
+    return () => { active = false }
+  }, [id, chapterNum, loadAttempt])
 
-  async function handleSave() {
-    if (!id || !window.electronAPI) return
+  const handleSave = useCallback(async () => {
+    if (!mounted.current || loading || loadError || busy.current) return
+    busy.current = true
     setSaving(true)
-    await window.electronAPI.saveBookChapter(id, chapterNum, content, chapterTitle)
-    setSaving(false)
-    showToast('已保存', 'success')
-  }
+    const version = showDraft ? 'draft' : 'final'
+    setSaveErrors(prev => ({ ...prev, [version]: '' }))
+    try {
+      const result = await window.electronAPI.saveBookChapter(id, chapterNum, showDraft ? draft : content,
+        showDraft ? undefined : chapterTitle, version)
+      if (!mounted.current) return
+      if (result.status === 'saved') {
+        if (!showDraft) onSavedTitle(chapterTitle)
+        showToast(`第 ${chapterNum} 章${showDraft ? '草稿' : '终稿'}已保存`, 'success')
+      }
+      else setSaveErrors(prev => ({ ...prev, [version]: result.message || '章节保存未确认，请重试。' }))
+    } catch {
+      if (mounted.current) setSaveErrors(prev => ({ ...prev, [version]: '章节保存未确认，编辑内容已保留，请重试。' }))
+    } finally {
+      busy.current = false
+      if (mounted.current) setSaving(false)
+    }
+  }, [id, chapterNum, loading, loadError, showDraft, draft, content, chapterTitle, onSavedTitle])
 
   function handleChapterSelect(e: React.ChangeEvent<HTMLSelectElement>) {
     const n = parseInt(e.target.value, 10)
@@ -89,19 +134,25 @@ export default function ChapterPage() {
   }
 
   // Cmd+S / Ctrl+S 保存（必须在早期 return 之前）
-  useEffect(() => {
+  useLayoutEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if ((e.metaKey || e.ctrlKey) && e.key === 's') {
         e.preventDefault()
-        handleSave()
+        void handleSave()
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [content, id, chapterNum])
+  }, [handleSave])
 
   if (loading) return <div className="text-dim" style={{ padding: 32 }}>加载中...</div>
+  if (loadError) return <div className="p-32 flex-row gap-12 items-center" role="alert">
+    <BackButton to={`/books/${id}/workspace`} />
+    <span className="text-error">{loadError}</span>
+    <button className="welcome-mode-btn" onClick={() => setLoadAttempt(n => n + 1)}>重试</button>
+  </div>
 
+  const saveError = saveErrors[showDraft ? 'draft' : 'final']
   return (
     <div style={{ padding: 24, height: '100vh', display: 'flex', gap: 24 }}>
       <BookNavSidebar bookId={id || ''} />
@@ -128,23 +179,24 @@ export default function ChapterPage() {
               第{ch.num}章 {ch.title || ''}
             </option>
           ))}
-          {chapterList.length === 0 && <option value={chapterNum}>第{chapterNum}章</option>}
+          {!chapterList.some(ch => ch.num === chapterNum) && <option value={chapterNum}>第{chapterNum}章</option>}
         </select>
 
         {/* 章节标题编辑 */}
-        <input value={chapterTitle} onChange={e => setChapterTitle(e.target.value)}
+        <input value={chapterTitle} disabled={showDraft || saving} onChange={e => setChapterTitle(e.target.value)}
           placeholder="章节标题"
           className="input-field text-sm"
           style={{ flex: 1, maxWidth: 300, padding: '4px 10px', fontSize: 13, fontWeight: 'bold' }} />
 
         <button className="welcome-mode-btn" onClick={() => navigate(`/books/${id}/chapters/${chapterNum + 1}`)}>下一章 →</button>
         <div style={{ marginLeft: 'auto', display: 'flex', gap: 8, alignItems: 'center' }}>
-          {status && <span className="text-success" style={{ fontSize: 12 }}>{status}</span>}
           <button className="welcome-mode-btn active" onClick={handleSave} disabled={saving}>
-            {saving ? '保存中...' : '保存'}
+            {saving ? '保存中...' : showDraft ? '保存草稿' : '保存终稿'}
           </button>
         </div>
       </div>
+
+      {saveError && <div className="card text-error mb-8" role="alert">{saveError}</div>}
 
       {/* 写作构思面板 */}
       {plan && (
@@ -168,7 +220,7 @@ export default function ChapterPage() {
         <button className={`welcome-mode-btn ${showDraft && !showPreview ? 'active' : ''}`} onClick={() => { setShowDraft(true); setShowPreview(false); setShowDiff(false) }}>草稿</button>
         <button className={`welcome-mode-btn ${showPreview ? 'active' : ''}`} onClick={() => { setShowPreview(!showPreview); setShowDiff(false) }}>预览</button>
         <button className={`welcome-mode-btn ${showDiff ? 'active' : ''}`}
-          onClick={() => { setShowDiff(!showDiff); setShowPreview(false); if (!showDiff && !draft) setDraft(content) }}
+          onClick={() => { setShowDiff(!showDiff); setShowPreview(false) }}
           disabled={!content && !draft}>对比</button>
         <button
           className="welcome-mode-btn"
@@ -182,7 +234,7 @@ export default function ChapterPage() {
       </div>
 
       {/* 编辑器 / Markdown 预览 / Diff */}
-      {showDiff && draft && content ? (
+      {showDiff ? (
         <ChapterDiff oldText={draft} newText={content} />
       ) : showPreview ? (
         <div className="scroll-y" style={{
@@ -199,6 +251,7 @@ export default function ChapterPage() {
         </div>
       ) : (
         <textarea
+          disabled={saving}
           value={showDraft ? draft : content}
           onChange={e => { if (showDraft) setDraft(e.target.value); else setContent(e.target.value) }}
           style={{

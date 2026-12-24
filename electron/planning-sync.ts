@@ -1,4 +1,4 @@
-export {}
+import { pendingOutlineFiles } from './workspace-save'
 
 const { existsSync, readFileSync, readdirSync, statSync } = require('fs')
 const { join } = require('path')
@@ -10,6 +10,7 @@ function createPlanningSync(log: any) {
 
   function sync(bookDir: string, db: any, bookId: string) {
     if (!bookId || !bookDir) return
+    log.debug('runtime-sync:planning-sync', { bookId })
 
     const planFiles: { key: string; path: string; save: (data: any) => void }[] = [
       { key: 'outline', path: join(bookDir, 'outline.json'), save: (data) => { if (data?.length) db.saveOutlineEntries(bookId, data) } },
@@ -31,9 +32,9 @@ function createPlanningSync(log: any) {
           const allChapters: any[] = []
           for (const volume of normalized) {
             for (const arc of volume.arcs || []) {
-              allArcs.push({ volume_idx: volume.idx, idx: arc.idx, title: arc.title, goal: arc.goal, estimated_chapters: arc.estimatedChapters || 0 })
+              allArcs.push({ volume_idx: volume.idx, idx: arc.idx, title: arc.title, goal: arc.goal, estimated_chapters: arc.estimatedChapters ?? arc.estimated_chapters ?? 0 })
               for (const chapter of arc.chapters || []) {
-                allChapters.push({ volume_idx: volume.idx, arc_idx: arc.idx, chapter: chapter.chapter || 0, title: chapter.title, core_event: chapter.coreEvent || '', hook: chapter.hook || '', scenes: chapter.scenes || [] })
+                allChapters.push({ volume_idx: volume.idx, arc_idx: arc.idx, chapter: chapter.chapter || 0, title: chapter.title, core_event: chapter.coreEvent ?? chapter.core_event ?? '', hook: chapter.hook || '', scenes: chapter.scenes || [] })
               }
             }
           }
@@ -57,7 +58,11 @@ function createPlanningSync(log: any) {
       { key: 'user_rules', path: join(bookDir, 'meta', 'user_rules.json'), save: (data) => { if (data) db.saveUserRules(bookId, data) } },
     ]
 
-    for (const file of planFiles) syncJsonFile(file, bookDir, bookId)
+    // GUI 已提交但未同步的文件不是最新版本，不能重新导入覆盖主库。
+    const pending: ReadonlySet<string> = new Set(pendingOutlineFiles(db, bookId))
+    for (const file of planFiles) {
+      if (!pending.has(file.key)) syncJsonFile(file, bookDir, bookId)
+    }
     syncReviews(bookDir, bookId, db)
     syncSummaries(bookDir, bookId, db)
     syncUserDirectives(bookDir, bookId, db)

@@ -1,5 +1,7 @@
 type StreamMode = 'thinking' | 'content'
 const { StringDecoder } = require('string_decoder')
+const { createLogger } = require('./logger')
+const log = createLogger('stream')
 
 interface StreamChunk {
   type: StreamMode
@@ -13,6 +15,9 @@ export function createStreamParser(emit: (chunk: StreamChunk) => void) {
   let inputBuffer = ''
   let textBuffer = ''
   let timer: ReturnType<typeof setTimeout> | null = null
+  let seenFirstChunk = false
+  let modeSwitches = 0
+  let totalBytes = 0
 
   const flush = () => {
     if (textBuffer) emit({ type: mode, text: textBuffer })
@@ -31,6 +36,13 @@ export function createStreamParser(emit: (chunk: StreamChunk) => void) {
     const decoded = typeof raw === 'string' ? raw : decoder.write(raw)
     const clean = decoded.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '')
     if (!clean) return
+    totalBytes += clean.length
+    if (!seenFirstChunk) {
+      seenFirstChunk = true
+      log.info('stream:first-chunk', { bytes: totalBytes })
+    } else if (modeSwitches > 0 && modeSwitches % 200 === 0) {
+      log.debug('stream:activity', { modeSwitches, totalBytes })
+    }
     inputBuffer += clean
 
     while (true) {
@@ -44,7 +56,12 @@ export function createStreamParser(emit: (chunk: StreamChunk) => void) {
       }
       textBuffer += inputBuffer.slice(0, marker)
       flush()
-      mode = inputBuffer[marker + 1] === 'T' ? 'thinking' : 'content'
+      const nextMode = inputBuffer[marker + 1] === 'T' ? 'thinking' : 'content'
+      if (nextMode !== mode) {
+        modeSwitches++
+        log.debug('stream:mode', { mode: nextMode, switches: modeSwitches, totalBytes })
+      }
+      mode = nextMode
       inputBuffer = inputBuffer.slice(marker + 3)
     }
 

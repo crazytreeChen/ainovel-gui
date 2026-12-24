@@ -7,16 +7,25 @@ export {}
  * 任何未落在白名单基目录之下的路径都会被拒绝。
  */
 const { app } = require('electron')
-const { resolve, sep, dirname } = require('path')
+const { resolve, sep, dirname, basename } = require('path')
 const { realpathSync } = require('fs')
-const { state, GUI_DATA_DIR, home } = require('./context')
+const { state, GUI_DATA_DIR } = require('./context')
+
+const sessionAllowedPaths = new Set<string>()
+
+/** 记录用户通过系统文件对话框明确选中的路径（如封面图片） */
+function allowPathForSession(input: string) {
+  if (typeof input !== 'string' || !input) return
+  try { sessionAllowedPaths.add(realPathForCheck(resolve(input))) } catch {}
+}
 
 function getAllowedBases() {
-  const bases = [GUI_DATA_DIR, home]
+  const bases: string[] = [GUI_DATA_DIR]
   let docs = ''
   try { docs = app.getPath('documents') } catch {}
   if (docs) bases.push(docs)
   if (state.outputDir) bases.push(state.outputDir)
+  for (const selected of sessionAllowedPaths) bases.push(selected)
   return bases
 }
 
@@ -34,10 +43,11 @@ function isUnder(child: string, parent: string) {
 }
 
 function realPathForCheck(input: string): string {
-  try { return realpathSync(input) } catch {
-    const parent = dirname(input)
-    if (parent === input) return resolve(input)
-    return resolve(realPathForCheck(parent), input.slice(parent.length))
+  const resolved = resolve(input)
+  try { return realpathSync(resolved) } catch {
+    const parent = dirname(resolved)
+    if (parent === resolved) return resolved
+    return resolve(realPathForCheck(parent), basename(resolved))
   }
 }
 
@@ -74,4 +84,4 @@ function validateBookId(id: string) {
   return id
 }
 
-module.exports = { validatePath, validateBookId }
+module.exports = { validatePath, validateBookId, allowPathForSession }

@@ -7,13 +7,13 @@
  *
  * 功能:
  *   1. 读取 package.json 中的 version 字段 (作为唯一源)
- *   2. 将 download.json 的 version 同步为该版本
- *   3. 将 download.json 的 release_date 更新为当天 (YYYY-MM-DD)
- *   4. 将 electron/ipc/system.ts 中 const APP_VERSION 同步为该版本
- *   5. 回写所有发生变更的文件
+ *   2. 将 package-lock.json 的 version 同步为该版本
+ *   3. 将 download.json 的 version、下载地址与 release_date 同步为新版本与当天
+ *   4. 回写所有发生变更的文件
  *
  * 约束:
  *   - 不修改 package.json 本身 (package.json 为版本号源)
+ *   - electron/ipc/system.ts 直接读取 package.json 版本，无需再写入源码
  *   - 仅在目标文件实际值与期望值不一致时写入 (幂等)
  */
 
@@ -28,8 +28,8 @@ const __dirname = dirname(__filename)
 const ROOT = join(__dirname, '..')
 
 const PACKAGE_JSON = join(ROOT, 'package.json')
+const PACKAGE_LOCK_JSON = join(ROOT, 'package-lock.json')
 const DOWNLOAD_JSON = join(ROOT, 'download.json')
-const SYSTEM_TS = join(ROOT, 'electron', 'ipc', 'system.ts')
 
 // ===================== 控制台 =====================
 
@@ -74,17 +74,28 @@ function readPackageVersion(): string {
 
 // ===================== download.json =====================
 
+interface DownloadEntry {
+  url?: string
+  [key: string]: unknown
+}
+
 interface DownloadJson {
   version: string
   release_date: string
   release_notes?: string
-  downloads?: Record<string, unknown>
+  downloads?: Record<string, DownloadEntry>
   [key: string]: unknown
 }
 
 interface SyncResult<T> {
   changed: boolean
   prev: T
+}
+
+function rewriteDownloadUrl(url: string, version: string): string {
+  return url
+    .replace(/\/releases\/download\/v[^/]+\//, `/releases/download/v${version}/`)
+    .replace(/AINovel-[^/-]+-/g, `AINovel-${version}-`)
 }
 
 function syncDownloadJson(version: string, today: string): SyncResult<DownloadJson> {
@@ -109,31 +120,46 @@ function syncDownloadJson(version: string, today: string): SyncResult<DownloadJs
     log(`download.json.release_date: ${today} (无变化)`)
   }
 
+  if (data.downloads && typeof data.downloads === 'object') {
+    for (const entry of Object.values(data.downloads)) {
+      if (!entry || typeof entry.url !== 'string') continue
+      const nextUrl = rewriteDownloadUrl(entry.url, version)
+      if (nextUrl !== entry.url) {
+        entry.url = nextUrl
+        changed = true
+      }
+    }
+  }
+
   if (changed) {
     writeFileSync(DOWNLOAD_JSON, JSON.stringify(data, null, 2) + '\n')
   }
   return { changed, prev }
 }
 
-// ===================== electron/ipc/system.ts =====================
+// ===================== package-lock.json =====================
 
-const APP_VERSION_RE = /^([ \t]*const\s+APP_VERSION\s*=\s*['"])([^'"]+)(['"][ \t]*;?[ \t]*)$/m
-
-function syncSystemTs(version: string): SyncResult<string> {
-  const raw = readFileSync(SYSTEM_TS, 'utf8')
-  const match = APP_VERSION_RE.exec(raw)
-  if (!match) {
-    throw new Error('未能在 electron/ipc/system.ts 中找到 const APP_VERSION 定义')
+function syncPackageLock(version: string): SyncResult<string> {
+  const raw = readFileSync(PACKAGE_LOCK_JSON, 'utf8')
+  const lock = JSON.parse(raw) as { version?: string; packages?: Record<string, { version?: string }> }
+  const prev = String(lock.version || '')
+  let changed = false
+  if (lock.version !== version) {
+    lock.version = version
+    changed = true
   }
-  const prev = match[2]
-  if (prev === version) {
-    log(`system.ts APP_VERSION: ${version} (无变化)`)
-    return { changed: false, prev }
+  const root = lock.packages?.['']
+  if (root && root.version !== version) {
+    root.version = version
+    changed = true
   }
-  log(`system.ts APP_VERSION: ${prev} → ${version}`)
-  const next = raw.replace(APP_VERSION_RE, `$1${version}$3`)
-  writeFileSync(SYSTEM_TS, next)
-  return { changed: true, prev }
+  if (changed) {
+    log(`package-lock.json.version: ${prev} → ${version}`)
+    writeFileSync(PACKAGE_LOCK_JSON, JSON.stringify(lock, null, 2) + '\n')
+  } else {
+    log(`package-lock.json.version: ${version} (无变化)`)
+  }
+  return { changed, prev }
 }
 
 // ===================== 主流程 =====================
@@ -148,14 +174,14 @@ function main(): void {
   console.log(`  当天日期:             ${today}`)
   console.log('')
 
+  const lock = syncPackageLock(version)
   const dl = syncDownloadJson(version, today)
-  const sys = syncSystemTs(version)
 
   console.log('')
-  if (dl.changed || sys.changed) {
+  if (lock.changed || dl.changed) {
     ok('同步完成')
+    if (lock.changed) ok('  → package-lock.json')
     if (dl.changed) ok('  → download.json')
-    if (sys.changed) ok('  → electron/ipc/system.ts')
   } else {
     ok('所有目标文件已是最新版本，无需修改')
   }

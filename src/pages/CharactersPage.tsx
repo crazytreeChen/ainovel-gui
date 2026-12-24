@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useSearchParams } from 'react-router-dom'
 import BookNavSidebar from '@/components/BookNavSidebar'
 import CastEcosystem from '@/components/characters/CastEcosystem'
 import RelationGraph from '@/components/characters/RelationGraph'
@@ -13,10 +13,20 @@ import BackButton from '@/components/BackButton'
 import { confirmAction } from '@/components/ConfirmModal'
 import { showToast } from '@/components/Toast'
 
+const CHARACTER_TABS = ['chars', 'cast', 'relations', 'eco'] as const
+type CharacterTab = typeof CHARACTER_TABS[number]
+
 export default function CharactersPage() {
   const id = useBookId()
-  const navigate = useNavigate()
-  const [tab, setTab] = useState<'chars' | 'cast' | 'relations' | 'eco'>('chars')
+  const [searchParams, setSearchParams] = useSearchParams()
+  const tabParam = searchParams.get('tab')
+  const tab: CharacterTab = CHARACTER_TABS.includes(tabParam as CharacterTab) ? (tabParam as CharacterTab) : 'chars'
+  const setTab = (next: CharacterTab) => {
+    const nextParams = new URLSearchParams(searchParams)
+    if (next === 'chars') nextParams.delete('tab')
+    else nextParams.set('tab', next)
+    setSearchParams(nextParams, { replace: true })
+  }
   const [chars, setChars] = useState<Character[]>([])
   const [loading, setLoading] = useState(true)
   const [filterTier, setFilterTier] = useState<string>('all')
@@ -29,38 +39,56 @@ export default function CharactersPage() {
   const [editorOpen, setEditorOpen] = useState(false)
   const [editChar, setEditChar] = useState<Character | null>(null)
   const [viewerSrc, setViewerSrc] = useState<string | null>(null)
+  const [loadError, setLoadError] = useState('')
 
   useEffect(() => {
-    Promise.all([loadChars(), loadCast(), loadRelations()])
+    void Promise.all([loadChars(), loadCast(), loadRelations()])
   }, [id])
 
   async function loadChars() {
-    if (!id || !window.electronAPI) return
+    if (!id || !window.electronAPI) { setLoading(false); return }
     setLoading(true)
-    const data = await window.electronAPI.getBookCharacters(id)
-    setChars(data || [])
-    setLoading(false)
+    setLoadError('')
+    try {
+      const data = await window.electronAPI.getBookCharacters(id)
+      setChars(Array.isArray(data) ? data : [])
+    } catch (e: any) {
+      setLoadError(e?.message || '加载角色失败')
+    } finally {
+      setLoading(false)
+    }
   }
 
   async function loadCast() {
     if (!id || !window.electronAPI) return
     setCastLoading(true)
-    const data = await window.electronAPI.getBookCast(id)
-    setCast(data || [])
-    setCastLoading(false)
+    try {
+      const data = await window.electronAPI.getBookCast(id)
+      setCast(Array.isArray(data) ? data : [])
+    } catch (e: any) {
+      setLoadError(e?.message || '加载配角名册失败')
+    } finally {
+      setCastLoading(false)
+    }
   }
 
   async function loadRelations() {
     if (!id || !window.electronAPI) return
     setRelLoading(true)
-    const data = await window.electronAPI.getBookTimeline(id)
-    setRelations(data?.relationships || [])
-    setRelLoading(false)
+    try {
+      const data = await window.electronAPI.getBookTimeline(id)
+      setRelations(data?.relationships || [])
+    } catch (e: any) {
+      setLoadError(e?.message || '加载关系记录失败')
+    } finally {
+      setRelLoading(false)
+    }
   }
 
   const saveChars = useCallback(async (updated: Character[]) => {
     if (!id || !window.electronAPI) return
-    await window.electronAPI.saveBookCharacters(id, updated)
+    const ok = await window.electronAPI.saveBookCharacters(id, updated)
+    if (!ok) throw new Error('保存角色失败')
     setChars(updated)
   }, [id])
 
@@ -115,7 +143,7 @@ export default function CharactersPage() {
       <div className="flex-1 flex-col overflow-hidden">
         <div className="flex-row items-center gap-12 mb-12 flex-shrink-0">
           <BackButton to={`/books/${id}/intro`} />
-          <h2 className="mono text-accent m-0 text-lg">角色管理</h2>
+          <h2 className="mono text-accent m-0 text-lg">角色与关系</h2>
           {tab === 'chars' && (
             <button className="welcome-mode-btn active text-xs ml-auto"
               onClick={() => { setEditChar(null); setEditorOpen(true) }}>+ 新建角色</button>
@@ -130,9 +158,19 @@ export default function CharactersPage() {
               ['eco', `配角生态 (${cast.length})`],
             ] as const}
             active={tab}
-            onSelect={(k) => setTab(k as typeof tab)}
+            onSelect={(k) => setTab(k as CharacterTab)}
           />
         </div>
+
+        {loadError && (
+          <div className="card mb-12 flex-row items-center gap-12 flex-shrink-0" style={{ borderColor: 'var(--color-error)' }}>
+            <span className="text-error text-sm flex-1">加载失败：{loadError}</span>
+            <button className="welcome-mode-btn text-xs" onClick={() => {
+              setLoadError('')
+              void Promise.all([loadChars(), loadCast(), loadRelations()])
+            }}>重试</button>
+          </div>
+        )}
 
         {tab === 'chars' && (
           <>

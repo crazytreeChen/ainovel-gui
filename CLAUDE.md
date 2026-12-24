@@ -6,7 +6,7 @@
 ## 项目定位
 
 ainovel-gui 是 **独立桌面创作管理平台**，不是 CLI 的 GUI 外壳。
-- 数据由 GUI 直接管理（JSON 文件，与 ainovel-cli 完全兼容）
+- 数据由 GUI 直接管理（SQLite 为主存储，JSON / Markdown 用于兼容导出与交换）
 - 创作引擎由 GUI 自带并由主进程管理，运行时不依赖外部命令行工具
 - 支持多本书并行管理、章节/大纲/角色/时间线完整 CRUD
 
@@ -29,20 +29,24 @@ ainovel-gui 是 **独立桌面创作管理平台**，不是 CLI 的 GUI 外壳�
 ```
 ainovel-gui/
 ├── electron/              # Electron 主进程
-│   ├── main.ts            # 窗口管理、IPC、子进程调度、文件系统集成
-│   └── preload.ts         # contextBridge 安全 API
+│   ├── main.ts            # 窗口管理、子进程调度、生命周期
+│   ├── preload.ts         # contextBridge 安全 API
+│   ├── database.ts        # SQLite 数据库与迁移
+│   ├── db/                # SQLite 数据访问 mixin
+│   └── ipc/               # 分类 IPC 处理器
+├── engine/                # 内置创作引擎（Go）
 ├── src/
 │   ├── main.tsx           # React 入口
 │   ├── App.css            # 全局样式
 │   ├── components/        # UI 组件
 │   ├── hooks/             # 自定义 Hooks
-│   ├── lib/               # 工具函数
-│   │   ├── store/         # 数据持久化层（JSON 文件存储）
+│   ├── lib/               # 工具与模型
 │   │   ├── models/        # 领域模型
-│   │   └── ipc.ts         # IPC 调用封装
+│   │   └── utils/         # 前端工具函数
 │   ├── pages/             # 路由页面
-│   ├── stores/            # Zustand 状态管理
+│   ├── stores/            # Zustand 分 store
 │   └── types/             # 类型定义
+├── scripts/               # 构建、发布与版本脚本
 ├── build/                 # 构建资源（图标等）
 ├── index.html
 ├── vite.config.ts
@@ -73,8 +77,8 @@ npm run dist:mac
 # 构建 Windows NSIS
 npm run dist:win
 
-# 预览生产构建
-npm run preview
+# 编译内置创作引擎
+npm run build:engine
 
 # CI/CD（本地只 bump + tag + push，CI 自动构建发布）
 npm run cicd              # 自动 bump → commit → tag → push
@@ -85,7 +89,7 @@ npm run cicd:dry          # 干跑预览
 
 ## 架构要点
 
-1. **独立数据平台**：GUI 直接管理全部数据（JSON 文件），不依赖 CLI 解析
+1. **独立数据平台**：GUI 直接管理全部数据（SQLite 主存储，兼容 JSON / Markdown 导出），不依赖 CLI 解析
 2. **引擎调用层**：内置创作引擎由 GUI 统一调度
 3. **多书管理**：支持同时管理多本书，数据隔离在 `~/.ainovel-gui/books/{uuid}/`
 4. **兼容模式**：可直接打开 ainovel-cli 的 `output/{novel}/` 目录作为一本书

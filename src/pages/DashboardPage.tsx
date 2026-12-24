@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import BookNavSidebar from '@/components/BookNavSidebar'
 import { useBookId } from '@/hooks/useBookId'
@@ -23,23 +23,37 @@ export default function DashboardPage() {
   const [chapters, setChapters] = useState<ChapterInfo[]>([])
   const [usage, setUsage] = useState<UsageData | null>(null)
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const loadSeqRef = useRef(0)
 
   useEffect(() => {
-    if (!id || !window.electronAPI) return
+    void loadData()
+    return () => { loadSeqRef.current++ }
+  }, [id])
+
+  async function loadData() {
+    if (!id || !window.electronAPI) { setLoading(false); return }
+    const seq = ++loadSeqRef.current
     setLoading(true)
-    Promise.all([
-      window.electronAPI.getBook(id),
-      window.electronAPI.getBookChapters(id),
-      window.electronAPI.getUsageStats(id).catch(() => null),
-    ]).then(([b, chs, u]) => {
+    setError('')
+    try {
+      const [b, chs, u] = await Promise.all([
+        window.electronAPI.getBook(id),
+        window.electronAPI.getBookChapters(id),
+        window.electronAPI.getUsageStats(id).catch(() => null),
+      ])
+      if (seq !== loadSeqRef.current) return
       setBook(b)
       setChapters(chs || [])
       setUsage(u)
-      setLoading(false)
-    })
-  }, [id])
+    } catch (e: any) {
+      if (seq === loadSeqRef.current) setError(e?.message || '加载统计数据失败')
+    } finally {
+      if (seq === loadSeqRef.current) setLoading(false)
+    }
+  }
 
-  const totalWords = book?.totalWordCount ?? chapters.reduce((sum, ch) => sum + (ch.wordCount || 0), 0)
+  const totalWords = book?.totalWordCount ?? book?.total_word_count ?? chapters.reduce((sum, ch) => sum + (ch.wordCount || 0), 0)
   const maxWordCount = Math.max(...chapters.map(ch => ch.wordCount || 0), 1)
   const completedChapters = chapters.filter(ch => (ch.wordCount || 0) > 0).length
 
@@ -53,6 +67,13 @@ export default function DashboardPage() {
           <button className="welcome-mode-btn" onClick={() => navigate(`/books/${id}/intro`)}>← 返回</button>
           <h2 className="mono text-accent m-0" style={{ fontSize: 16 }}>📊 写作统计</h2>
         </div>
+
+        {error && (
+          <div className="card mb-12 flex-row items-center gap-12" style={{ borderColor: 'var(--color-error)' }}>
+            <span className="text-error text-sm flex-1">加载失败：{error}</span>
+            <button className="welcome-mode-btn text-xs" onClick={() => void loadData()}>重试</button>
+          </div>
+        )}
 
         {/* 概览卡片 — 3 列 */}
         <div className="flex-row gap-8 mb-12">

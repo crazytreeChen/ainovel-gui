@@ -1,5 +1,4 @@
 import { useState, useEffect } from 'react'
-import { useNavigate } from 'react-router-dom'
 import BookNavSidebar from '@/components/BookNavSidebar'
 import RulesEditor from '@/components/rules/RulesEditor'
 import PreferencesEditor from '@/components/rules/PreferencesEditor'
@@ -24,42 +23,74 @@ interface Directive {
   chapter: number; text: string; active: boolean
 }
 
-export default function UserRulesPage() {
-  const id = useBookId()
-  const navigate = useNavigate()
-  const [loading, setLoading] = useState(true)
-  const [saving, setSaving] = useState(false)
-  const [tab, setTab] = useState<'rules' | 'prefs' | 'sources' | 'uncertain' | 'directives'>('rules')
-  const [original, setOriginal] = useState<UserRulesStructured | null>(null)
-  const [data, setData] = useState<UserRulesStructured>({
+function createEmptyRules(): UserRulesStructured {
+  return {
     forbiddenCharacters: [], forbiddenPhrases: [], wordCountRange: { min: 0, max: 0 },
     fatigueWords: [], stylePreferences: '', tabooTopics: [],
     sources: [], uncertain: [],
-  })
+  }
+}
+
+export default function UserRulesPage() {
+  const id = useBookId()
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const [tab, setTab] = useState<'rules' | 'prefs' | 'sources' | 'uncertain' | 'directives'>('rules')
+  const [original, setOriginal] = useState<UserRulesStructured | null>(null)
+  const [data, setData] = useState<UserRulesStructured>(createEmptyRules)
   const [directives, setDirectives] = useState<Directive[]>([])
 
-  useEffect(() => { loadAll() }, [id])
+  useEffect(() => { void loadAll() }, [id])
 
   async function loadAll() {
-    if (!id || !window.electronAPI) return
+    if (!id || !window.electronAPI) { setLoading(false); return }
     setLoading(true)
-    const [rulesResult, userRules] = await Promise.all([
-      window.electronAPI.getUserRules(id),
-      window.electronAPI.getUserDirectives(id),
-    ])
-    if (rulesResult?.rules) { setData(rulesResult.rules); setOriginal(JSON.parse(JSON.stringify(rulesResult.rules))) }
-    if (rulesResult?.directives) setDirectives(rulesResult.directives)
-    if (userRules?.length) setDirectives(userRules.map((d: any) => ({ chapter: d.chapter || 0, text: d.text || d.instruction || '', active: true })))
-    setLoading(false)
+    setError('')
+    try {
+      const [rulesResult, userRules] = await Promise.all([
+        window.electronAPI.getUserRules(id),
+        window.electronAPI.getUserDirectives(id),
+      ])
+      if (rulesResult?.rules) {
+        setData(rulesResult.rules)
+        setOriginal(JSON.parse(JSON.stringify(rulesResult.rules)))
+      } else {
+        setData(createEmptyRules())
+        setOriginal(null)
+      }
+      const directiveList = userRules?.length
+        ? userRules.map((d: any) => ({
+            chapter: d.chapter || 0,
+            text: d.text || d.instruction || '',
+            active: d.active !== false,
+          }))
+        : (Array.isArray(rulesResult?.directives) ? rulesResult.directives : [])
+      setDirectives(directiveList)
+    } catch (e: any) {
+      setError(e?.message || '加载用户规则失败')
+    } finally {
+      setLoading(false)
+    }
   }
 
   async function handleSave() {
-    if (!id || !window.electronAPI) return
+    if (!id || !window.electronAPI || saving) return
     setSaving(true)
-    await window.electronAPI.saveUserRules(id, { rules: data, directives })
-    setOriginal(JSON.parse(JSON.stringify(data)))
-    setSaving(false)
-    showToast('用户规则已保存', 'success')
+    setError('')
+    try {
+      const ok = await window.electronAPI.saveUserRules(id, { rules: data, directives })
+      if (!ok) {
+        showToast('保存用户规则失败', 'error')
+        return
+      }
+      setOriginal(JSON.parse(JSON.stringify(data)))
+      showToast('用户规则已保存', 'success')
+    } catch (e: any) {
+      showToast('保存用户规则失败: ' + (e?.message || e), 'error')
+    } finally {
+      setSaving(false)
+    }
   }
 
   function updateStructured(updates: Partial<UserRulesStructured>) {
@@ -129,6 +160,12 @@ export default function UserRulesPage() {
         </div>
 
         <div style={{ flex: 1, overflow: 'auto', fontFamily: 'var(--font-mono)', fontSize: 13, lineHeight: 1.8 }}>
+          {error && (
+            <div className="card mb-12" style={{ borderColor: 'var(--color-error)', display: 'flex', alignItems: 'center', gap: 12 }}>
+              <span className="text-error text-sm" style={{ flex: 1 }}>加载失败：{error}</span>
+              <button className="welcome-mode-btn text-xs" onClick={() => void loadAll()}>重试</button>
+            </div>
+          )}
           {tab === 'rules' && (
             <RulesEditor
               data={data}

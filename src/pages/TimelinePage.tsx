@@ -1,13 +1,9 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import BookNavSidebar from '@/components/BookNavSidebar'
 import { useBookId } from '@/hooks/useBookId'
 import BackButton from '@/components/BackButton'
-
-interface TimelineEvent { chapter: number; time: string; event: string; characters: string[]; planned?: boolean }
-interface ForeshadowEntry { id: string; description: string; plantedAt: number; status: string; resolvedAt?: number }
-interface RelationshipEntry { characterA: string; characterB: string; relation: string; chapter: number }
-interface StateChange { chapter: number; entity: string; field: string; oldValue: string; newValue: string; reason: string }
+import type { TimelineEventItem, ForeshadowItem, StateChangeItem, RelationshipItem } from '@/shared/ipc'
 
 const FS_COLORS: Record<string, string> = { planted: 'var(--color-accent)', advanced: 'var(--color-tool)', resolved: 'var(--color-success)' }
 const FS_LABELS: Record<string, string> = { planted: '已埋设', advanced: '推进中', resolved: '已回收' }
@@ -15,30 +11,51 @@ const FS_LABELS: Record<string, string> = { planted: '已埋设', advanced: '推
 export default function TimelinePage() {
   const id = useBookId()
   const navigate = useNavigate()
-  const [events, setEvents] = useState<TimelineEvent[]>([])
-  const [foreshadows, setForeshadows] = useState<ForeshadowEntry[]>([])
-  const [relations, setRelations] = useState<RelationshipEntry[]>([])
-  const [stateChanges, setStateChanges] = useState<StateChange[]>([])
+  const [events, setEvents] = useState<TimelineEventItem[]>([])
+  const [foreshadows, setForeshadows] = useState<ForeshadowItem[]>([])
+  const [relations, setRelations] = useState<RelationshipItem[]>([])
+  const [stateChanges, setStateChanges] = useState<StateChangeItem[]>([])
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
   const [tab, setTab] = useState<'timeline' | 'foreshadow' | 'relations'>('timeline')
+  const loadSeqRef = useRef(0)
 
   useEffect(() => {
     void loadData()
-    const timer = setInterval(() => { void loadData(false) }, 10000)
-    return () => clearInterval(timer)
+    const timer = setInterval(() => {
+      if (!document.hidden) void loadData(false)
+    }, 10000)
+    const onVisible = () => { if (!document.hidden) void loadData(false) }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisible)
+      loadSeqRef.current++
+    }
   }, [id])
 
   async function loadData(showLoading = true) {
-    if (!id || !window.electronAPI) return
-    if (showLoading) setLoading(true)
-    const data = await window.electronAPI.getBookTimeline(id)
-    if (data) {
-      setEvents(data.timeline || [])
-      setForeshadows(data.foreshadow || [])
-      setRelations(data.relationships || [])
-      setStateChanges(data.stateChanges || [])
+    if (!id || !window.electronAPI) { if (showLoading) setLoading(false); return }
+    const seq = ++loadSeqRef.current
+    if (showLoading) {
+      setLoading(true)
+      setError('')
     }
-    if (showLoading) setLoading(false)
+    try {
+      const data = await window.electronAPI.getBookTimeline(id)
+      if (seq !== loadSeqRef.current) return
+      if (data) {
+        setEvents(data.timeline || [])
+        setForeshadows(data.foreshadow || [])
+        setRelations(data.relationships || [])
+        setStateChanges(data.stateChanges || [])
+        setError('')
+      }
+    } catch (e: any) {
+      if (seq === loadSeqRef.current) setError(e?.message || '加载时间线失败')
+    } finally {
+      if (seq === loadSeqRef.current && showLoading) setLoading(false)
+    }
   }
 
   return (
@@ -52,13 +69,20 @@ export default function TimelinePage() {
             {([
               ['timeline', '事件时间线'],
               ['foreshadow', `伏笔台账 (${foreshadows.length})`],
-              ['relations', `关系图谱 (${relations.length})`],
+              ['relations', `关系记录 (${relations.length})`],
             ] as const).map(([k, label]) => (
               <button key={k} className={`welcome-mode-btn text-xs ${tab === k ? 'active' : ''}`}
                 onClick={() => setTab(k)}>{label}</button>
             ))}
           </div>
         </div>
+
+        {error && (
+          <div className="card mb-12 flex-row items-center gap-12" style={{ borderColor: 'var(--color-error)' }}>
+            <span className="text-error text-sm flex-1">加载失败：{error}</span>
+            <button className="welcome-mode-btn text-xs" onClick={() => void loadData()}>重试</button>
+          </div>
+        )}
 
         {loading ? <div className="text-dim">加载中...</div> : (
           <div className="flex-1 scroll-y mono text-sm" style={{ lineHeight: 1.8 }}>
@@ -106,8 +130,15 @@ export default function TimelinePage() {
 
             {tab === 'relations' && (
               <div>
-                {relations.map((r) => (
-                  <div key={`rel-${r.characterA}-${r.characterB}`} className="border-bottom" style={{ padding: '4px 0' }}>
+                {id && (
+                  <div className="flex-row justify-end mb-8">
+                    <button className="welcome-mode-btn text-xs" onClick={() => navigate(`/books/${id}/characters?tab=relations`)}>
+                      在关系图谱中查看 →
+                    </button>
+                  </div>
+                )}
+                {relations.map((r, index) => (
+                  <div key={`rel-${r.characterA}-${r.characterB}-${r.chapter}-${index}`} className="border-bottom" style={{ padding: '4px 0' }}>
                     <span className="text-accent fw-bold">{r.characterA}</span>
                     <span className="text-dim"> —[{r.relation}]— </span>
                     <span className="text-accent2 fw-bold">{r.characterB}</span>

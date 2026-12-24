@@ -1,34 +1,78 @@
-import { useState, useEffect } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useState, useEffect, useRef } from 'react'
 import BookNavSidebar from '@/components/BookNavSidebar'
 import { useBookId } from '@/hooks/useBookId'
 import BackButton from '@/components/BackButton'
 import SimOverview from '@/components/SimOverview'
 import SimSources from '@/components/SimSources'
 import SimSynthesis from '@/components/SimSynthesis'
+import { showToast } from '@/components/Toast'
 import type { SimulationProfile } from '@/types/simulation'
 
 export default function SimulationPage() {
   const id = useBookId()
-  const navigate = useNavigate()
   const [profile, setProfile] = useState<SimulationProfile | null>(null)
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [running, setRunning] = useState(false)
   const [tab, setTab] = useState<'overview' | 'sources' | 'synthesis'>('overview')
+  const reloadTimerRef = useRef<number | null>(null)
+  const loadSeqRef = useRef(0)
 
-  useEffect(() => { loadProfile() }, [id])
+  useEffect(() => {
+    void loadProfile()
+    return () => {
+      loadSeqRef.current++
+      if (reloadTimerRef.current !== null) {
+        window.clearTimeout(reloadTimerRef.current)
+        reloadTimerRef.current = null
+      }
+    }
+  }, [id])
 
-  async function loadProfile() {
-    if (!id || !window.electronAPI) return
-    setLoading(true)
-    const data = await window.electronAPI.getSimulationProfile(id)
-    setProfile(data || null)
-    setLoading(false)
+  async function loadProfile(showLoading = true) {
+    if (!id || !window.electronAPI) { setLoading(false); return }
+    const seq = ++loadSeqRef.current
+    if (showLoading) {
+      setLoading(true)
+      setError('')
+    }
+    try {
+      const data = await window.electronAPI.getSimulationProfile(id)
+      if (seq !== loadSeqRef.current) return
+      setProfile(data || null)
+    } catch (e: any) {
+      if (seq === loadSeqRef.current) setError(e?.message || '加载仿写画像失败')
+    } finally {
+      if (seq === loadSeqRef.current && showLoading) setLoading(false)
+    }
   }
 
   async function handleRunSimulate() {
-    if (!window.electronAPI) return
-    await window.electronAPI.runSimulate(id || '')
-    setTimeout(loadProfile, 3000)
+    if (!id || !window.electronAPI || running) return
+    setRunning(true)
+    setError('')
+    try {
+      const result = await window.electronAPI.runSimulate(id)
+      const text = typeof result === 'string' ? result.trim() : ''
+      const summary = text ? (text.split(/\r?\n/).find((line) => line.trim()) || text).trim() : ''
+      if (summary) {
+        showToast(summary.length > 120 ? `${summary.slice(0, 120)}…` : summary, 'info')
+      } else {
+        showToast('仿写分析已执行，正在刷新画像', 'info')
+      }
+      void loadProfile(false)
+      if (reloadTimerRef.current !== null) window.clearTimeout(reloadTimerRef.current)
+      reloadTimerRef.current = window.setTimeout(() => {
+        reloadTimerRef.current = null
+        void loadProfile(false)
+      }, 3000)
+    } catch (e: any) {
+      const message = e?.message || String(e)
+      setError('运行仿写分析失败：' + message)
+      showToast('运行仿写分析失败: ' + message, 'error')
+    } finally {
+      setRunning(false)
+    }
   }
 
   function formatDate(s: string) {
@@ -46,11 +90,18 @@ export default function SimulationPage() {
           <BackButton to={`/books/${id}/intro`} />
           <h2 className="mono text-accent" style={{ margin: 0, fontSize: 18 }}>仿写画像</h2>
           <div style={{ marginLeft: 'auto', display: 'flex', gap: 8 }}>
-            <button className="welcome-mode-btn active" onClick={handleRunSimulate}>
-              运行 /simulate
+            <button className="welcome-mode-btn active" onClick={handleRunSimulate} disabled={running}>
+              {running ? '运行中...' : '运行 /simulate'}
             </button>
           </div>
         </div>
+
+        {error && (
+          <div className="card mb-12 flex-row items-center gap-12" style={{ borderColor: 'var(--color-error)' }}>
+            <span className="text-error text-sm flex-1">{error}</span>
+            <button className="welcome-mode-btn text-xs" onClick={() => void loadProfile()}>重试</button>
+          </div>
+        )}
 
         {!profile ? (
           <div style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius)', padding: 60, textAlign: 'center' }}>

@@ -1,14 +1,16 @@
-export {}
+import type { ChapterVersion, WorkspaceSaveResult } from '../../src/shared/workspace-save'
+import { chapterSyncKey, flushOutlineFiles, isOutlineSaveData, pendingOutlineFiles } from '../workspace-save'
+import { readChapterIndex } from '../chapter-index'
 
 /**
  * 创作工作台数据 IPC（大纲/章节/角色/时间线/评审等）
  */
 const { state, getDB, getEngineBinary, GUI_DATA_DIR } = require('../context')
 const { createLogger } = require('../logger')
-const { validateBookId, validatePath } = require('../path-validator')
+const { validateBookId } = require('../path-validator')
 const { join } = require('path')
 const { existsSync, mkdirSync, readFileSync, readdirSync } = require('fs')
-const { atomicWriteFileSync, atomicWriteJsonSync } = require('../file-store')
+const { atomicWriteFileSync } = require('../file-store')
 const { resolveBookDir, readJson, readText, writeJson, writeText } = require('../book-store')
 const { normalizeChapterMarkdown, getFirstMarkdownTitle, cleanChapterTitle } = require('../utils')
 const { projectOutlineTimeline } = require('../timeline-projection')
@@ -23,6 +25,7 @@ function writeJSON(dir: string, rel: string, data: any) {
 
 function getBookDirById(id: string) {
   try {
+    validateBookId(id)
     const book = getDB().getBook(id)
     if (!book) return null
     return resolveBookDir(id, book?.workspace_dir, GUI_DATA_DIR)
@@ -35,28 +38,281 @@ function readStoreJSONAt(dir: string, rel: string) {
 }
 
 function readActiveStoreJSONAt(dir: string, rel: string) {
-  const direct = readStoreJSONAt(dir, rel)
-  if (direct) return direct
+  const activeDir = resolveActiveStoreDir(dir)
+  const active = readStoreJSONAt(activeDir, rel)
+  if (active) return active
+  if (activeDir !== dir) {
+    const direct = readStoreJSONAt(dir, rel)
+    if (direct) return direct
+  }
   const outputDir = join(dir, 'output')
   if (!existsSync(outputDir)) return null
-  for (const entry of readdirSync(outputDir, { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue
-    const nested = readStoreJSONAt(join(outputDir, entry.name), rel)
-    if (nested) return nested
-  }
+  try {
+    for (const entry of readdirSync(outputDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue
+      const candidate = join(outputDir, entry.name)
+      if (candidate === activeDir) continue
+      const nested = readStoreJSONAt(candidate, rel)
+      if (nested) return nested
+    }
+  } catch (e: any) { log.error('readActiveStoreJSONAt', e) }
   return null
 }
 
-function readFirstStoreJSONAt(dir: string, rels: string[]) {
+const ROOT_STORE_MARKERS = [
+  'outline.json', 'layered_outline.json', 'world_rules.json', 'characters.json',
+  'timeline.json', 'foreshadow_ledger.json', 'relationship_state.json', 'premise.md', 'meta',
+]
+
+/** 解析引擎实际使用的存储根目录，兼容 output/novel 与旧版书籍根目录布局。 */
+function resolveActiveStoreDir(dir: string) {
+  const novelDir = join(dir, 'output', 'novel')
+  if (existsSync(novelDir)) return novelDir
+  const outputDir = join(dir, 'output')
+  if (existsSync(outputDir)) {
+    if (existsSync(join(outputDir, 'outline.json')) || existsSync(join(outputDir, 'meta')) || existsSync(join(outputDir, 'world_rules.json'))) {
+      return outputDir
+    }
+    try {
+      const dirs = readdirSync(outputDir, { withFileTypes: true }).filter((entry: any) => entry.isDirectory())
+      const preferred = dirs.find((entry: any) =>
+        existsSync(join(outputDir, entry.name, 'meta', 'progress.json')) ||
+        existsSync(join(outputDir, entry.name, 'outline.json')))
+      if (preferred) return join(outputDir, preferred.name)
+      if (dirs.length) return join(outputDir, dirs[0].name)
+    } catch (e: any) { log.error('resolveActiveStoreDir', e) }
+    return novelDir
+  }
+  if (ROOT_STORE_MARKERS.some((name) => existsSync(join(dir, name)))) return dir
+  return novelDir
+}
+
+function writeStoreJSON(dir: string, rel: string, data: any) {
+  if (!dir) return
+  writeJSON(resolveActiveStoreDir(dir), rel, data)
+}
+
+function readActiveFirstStoreJSONAt(dir: string, rels: string[]) {
   for (const rel of rels) {
-    const data = readStoreJSONAt(dir, rel)
+    const data = readActiveStoreJSONAt(dir, rel)
     if (data) return data
   }
   return null
 }
 
+function normalizeRelationEntry(raw: any) {
+  return {
+    characterA: raw?.characterA ?? raw?.character_a ?? '',
+    characterB: raw?.characterB ?? raw?.character_b ?? '',
+    relation: raw?.relation ?? '',
+    chapter: Number(raw?.chapter) || 0,
+  }
+}
+
+function normalizeCastEntry(raw: any) {
+  const aliases = Array.isArray(raw?.aliases) ? raw.aliases : []
+  const appearanceChapters = Array.isArray(raw?.appearanceChapters)
+    ? raw.appearanceChapters
+    : Array.isArray(raw?.appearance_chapters) ? raw.appearance_chapters : []
+  const appearanceCount = Number(raw?.appearanceCount ?? raw?.appearance_count ?? appearanceChapters.length) || 0
+  return {
+    name: raw?.name ?? '',
+    aliases,
+    briefRole: raw?.briefRole ?? raw?.brief_role ?? '',
+    firstSeenChapter: Number(raw?.firstSeenChapter ?? raw?.first_seen_chapter ?? raw?.first_seen ?? 0) || 0,
+    lastSeenChapter: Number(raw?.lastSeenChapter ?? raw?.last_seen_chapter ?? raw?.last_seen ?? 0) || 0,
+    appearanceCount,
+    appearanceChapters,
+    promoted: !!raw?.promoted,
+  }
+}
+
+function normalizeOutlineEntry(raw: any) {
+  return {
+    chapter: Number(raw?.chapter) || 0,
+    title: raw?.title || '',
+    coreEvent: raw?.coreEvent ?? raw?.core_event ?? '',
+    hook: raw?.hook || '',
+    scenes: Array.isArray(raw?.scenes) ? raw.scenes : [],
+  }
+}
+
+function toStoreOutlineEntry(raw: any) {
+  const entry = normalizeOutlineEntry(raw)
+  return {
+    chapter: entry.chapter,
+    title: entry.title,
+    core_event: entry.coreEvent,
+    hook: entry.hook,
+    scenes: entry.scenes,
+  }
+}
+
+function normalizeOutlineArcs(raw: unknown) {
+  if (!Array.isArray(raw)) return []
+  return raw.map((arc) => ({
+    index: Number(arc?.index ?? arc?.idx) || 0,
+    title: arc?.title || '',
+    goal: arc?.goal || '',
+    estimatedChapters: Number(arc?.estimatedChapters ?? arc?.estimated_chapters ?? 0) || 0,
+    chapters: (Array.isArray(arc?.chapters) ? arc.chapters : []).map(normalizeOutlineEntry),
+  }))
+}
+
+function normalizeLayeredOutline(raw: any) {
+  if (!Array.isArray(raw)) return []
+  return raw.map((volume: any) => ({
+    index: Number(volume?.index ?? volume?.idx) || 0,
+    title: volume?.title || '',
+    theme: volume?.theme || '',
+    arcs: normalizeOutlineArcs(volume?.arcs),
+  }))
+}
+
+function toStoreLayeredOutline(raw: any) {
+  return normalizeLayeredOutline(raw).map((volume) => ({
+    index: volume.index,
+    title: volume.title,
+    theme: volume.theme,
+    arcs: volume.arcs.map((arc) => ({
+      index: arc.index,
+      title: arc.title,
+      goal: arc.goal,
+      estimated_chapters: arc.estimatedChapters,
+      chapters: arc.chapters.map(toStoreOutlineEntry),
+    })),
+  }))
+}
+
+function normalizeCompass(raw: any) {
+  if (!raw) return null
+  const openThreads = raw.openThreads ?? raw.open_threads
+  return {
+    ...raw,
+    endingDirection: raw.endingDirection ?? raw.ending_direction ?? '',
+    openThreads: Array.isArray(openThreads) ? openThreads : [],
+    estimatedScale: raw.estimatedScale ?? raw.estimated_scale ?? '',
+    lastUpdated: Number(raw.lastUpdated ?? raw.last_updated ?? 0) || 0,
+  }
+}
+
+function toStoreCompass(raw: any) {
+  const compass = normalizeCompass(raw)
+  if (!compass) return null
+  return {
+    ending_direction: compass.endingDirection,
+    open_threads: compass.openThreads,
+    estimated_scale: compass.estimatedScale,
+    last_updated: compass.lastUpdated,
+  }
+}
+
+function normalizeTimelineEvent(raw: any) {
+  const event: any = {
+    chapter: Number(raw?.chapter) || 0,
+    time: raw?.time || '',
+    event: raw?.event || '',
+    characters: Array.isArray(raw?.characters) ? raw.characters : [],
+  }
+  if (raw?.planned) event.planned = true
+  return event
+}
+
+function normalizeForeshadowEntry(raw: any) {
+  return {
+    id: raw?.id ?? '',
+    description: raw?.description ?? '',
+    plantedAt: Number(raw?.plantedAt ?? raw?.planted_at ?? 0) || 0,
+    status: raw?.status || 'planted',
+    resolvedAt: Number(raw?.resolvedAt ?? raw?.resolved_at ?? 0) || 0,
+  }
+}
+
+function normalizeStateChange(raw: any) {
+  return {
+    chapter: Number(raw?.chapter) || 0,
+    entity: raw?.entity || '',
+    field: raw?.field || '',
+    oldValue: raw?.oldValue ?? raw?.old_value ?? '',
+    newValue: raw?.newValue ?? raw?.new_value ?? '',
+    reason: raw?.reason || '',
+  }
+}
+
+function normalizeSummaryEntry(raw: any, fallbackType?: string) {
+  if (!raw) return null
+  let type = raw.type || fallbackType || ''
+  let refKey = raw.refKey ?? raw.ref_key
+  if (raw.chapter) {
+    type = type || 'chapter'
+    refKey = refKey ?? String(raw.chapter)
+  } else if (raw.arc !== undefined) {
+    type = type || 'arc'
+    refKey = refKey ?? `arc-v${String(raw.volume ?? 0).padStart(2, '0')}a${String(raw.arc).padStart(2, '0')}`
+  } else if (raw.volume !== undefined) {
+    type = type || 'volume'
+    refKey = refKey ?? `vol-v${String(raw.volume).padStart(2, '0')}`
+  }
+  return {
+    id: raw.id,
+    type: type || 'chapter',
+    refKey: String(refKey ?? ''),
+    summary: raw.summary || '',
+    characters: Array.isArray(raw.characters) ? raw.characters : [],
+    keyEvents: Array.isArray(raw.keyEvents)
+      ? raw.keyEvents
+      : Array.isArray(raw.key_events) ? raw.key_events : [],
+    title: raw.title || '',
+  }
+}
+
+function normalizeWorldRule(raw: any) {
+  const rule: any = {
+    category: raw?.category || '',
+    ruleText: raw?.ruleText ?? raw?.rule_text ?? raw?.rule ?? '',
+    boundary: raw?.boundary || '',
+  }
+  if (raw?.id !== undefined) rule.id = raw.id
+  return rule
+}
+
+function toStoreWorldRule(raw: any) {
+  const rule = normalizeWorldRule(raw)
+  return { category: rule.category, rule: rule.ruleText, boundary: rule.boundary }
+}
+
+function normalizeStyleRules(raw: any, existing?: any) {
+  const source = raw || {}
+  const base = existing || {}
+  const dialogue = (Array.isArray(source.dialogue) ? source.dialogue : []).map((item: any) => {
+    if (typeof item === 'string') {
+      const text = item.trim()
+      return text ? { name: '通用', rules: [text] } : null
+    }
+    if (item && typeof item === 'object') {
+      const rawName = String(item.name || '').trim()
+      const rules = (Array.isArray(item.rules) ? item.rules : typeof item.rules === 'string' ? [item.rules] : [])
+        .map((rule: any) => String(rule).trim()).filter(Boolean)
+      if (!rawName && rules.length === 0) return null
+      return { name: rawName || '通用', rules }
+    }
+    return null
+  }).filter(Boolean)
+  return {
+    volume: Number(source.volume ?? base.volume ?? 0) || 0,
+    arc: Number(source.arc ?? base.arc ?? 0) || 0,
+    prose: (Array.isArray(source.prose) ? source.prose : []).map((item: any) => String(item).trim()).filter(Boolean),
+    dialogue,
+    taboos: (Array.isArray(source.taboos) ? source.taboos : []).map((item: any) => String(item).trim()).filter(Boolean),
+    updated_at: new Date().toISOString(),
+  }
+}
+
 function readStoreTextAt(dir: string, rel: string) {
-  return readText(dir, rel)
+  const activeDir = resolveActiveStoreDir(dir)
+  const active = readText(activeDir, rel)
+  if (active !== null) return active
+  return activeDir !== dir ? readText(dir, rel) : null
 }
 
 function mapAuditRow(row: any) {
@@ -87,17 +343,88 @@ function hashContent(crypto: any, content: string) {
   return crypto.createHash('sha256').update(content, 'utf8').digest('hex')
 }
 
-/** 获取书籍章节目录路径，兼容旧版 output/novel/chapters 结构 */
+/** 获取书籍章节目录路径，兼容 chapters / output/novel/chapters / output/<novel>/chapters 结构 */
 function getChaptersDir(bookId: string): string | null {
   const dir = getBookDirById(bookId)
   if (!dir) return null
-  const { existsSync } = require('fs')
-  const { join } = require('path')
-  const primary = join(dir, 'chapters')
-  if (existsSync(primary)) return primary
-  const fallback = join(dir, 'output', 'novel', 'chapters')
-  if (existsSync(fallback)) return fallback
+  const directCandidates = [
+    join(dir, 'chapters'),
+    join(dir, 'output', 'novel', 'chapters'),
+    join(dir, 'output', 'chapters'),
+  ]
+  for (const candidate of directCandidates) {
+    if (existsSync(candidate)) return candidate
+  }
+  const outputDir = join(dir, 'output')
+  if (!existsSync(outputDir)) return null
+  try {
+    for (const entry of readdirSync(outputDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue
+      const candidate = join(outputDir, entry.name, 'chapters')
+      if (existsSync(candidate)) return candidate
+    }
+  } catch (e: any) { log.warn('getChaptersDir:scan', e?.message || e) }
   return null
+}
+
+function findChapterFile(chDir: string, num: number): string | null {
+  const exact = join(chDir, `${String(num).padStart(2, '0')}.md`)
+  if (existsSync(exact)) return exact
+  try {
+    const match = readdirSync(chDir).find((file: string) => file.endsWith('.md') && parseInt(file.replace(/\.md$/i, ''), 10) === num)
+    return match ? join(chDir, match) : null
+  } catch { return null }
+}
+
+function draftFilePath(dir: string, num: number, suffix: '.draft.md' | '.plan.json'): string {
+  const name = `${String(num).padStart(2, '0')}${suffix}`
+  const root = resolveActiveStoreDir(dir)
+  const active = join(root, 'drafts', name)
+  const legacy = join(dir, 'drafts', name)
+  if (existsSync(active)) return active
+  return existsSync(legacy) || (!existsSync(root) && existsSync(join(dir, 'drafts'))) ? legacy : active
+}
+
+/** 保留章节原有状态（引擎同步的新章节仍按默认逻辑处理） */
+function saveChapterPreservingStatus(db: any, bookId: string, num: number, content: string, title: string) {
+  let status: string | undefined
+  try {
+    const existing = db.getChapter(bookId, num)
+    if (existing?.status) status = existing.status
+  } catch {}
+  db.saveChapter(bookId, num, content, title, status)
+}
+
+function readLayeredOutline(db: any, id: string) {
+  const volumes = db.getVolumes(id)
+  const arcs = db.getArcs(id)
+  const chapters = db.getArcChapters(id)
+  return normalizeLayeredOutline(volumes.map((v: { idx: number }) => ({
+    ...v,
+    arcs: arcs.filter((a: { volume_idx: number }) => a.volume_idx === v.idx).map((a: { idx: number }) => ({
+      ...a,
+      chapters: chapters.filter((c: { volume_idx: number; arc_idx: number }) => c.volume_idx === v.idx && c.arc_idx === a.idx),
+    })),
+  })))
+}
+
+function syncOutlineFiles(id: string, dir: string): WorkspaceSaveResult {
+  try {
+    const db = getDB()
+    const root = resolveActiveStoreDir(dir)
+    flushOutlineFiles(db, id, file => {
+      switch (file) {
+        case 'outline': writeJson(root, 'outline.json', db.getOutlineEntries(id).map(toStoreOutlineEntry)); break
+        case 'layered_outline': writeJson(root, 'layered_outline.json', toStoreLayeredOutline(readLayeredOutline(db, id))); break
+        case 'compass': writeJson(root, 'meta/compass.json', toStoreCompass(db.getCompass(id))); break
+        case 'premise': writeText(root, 'premise.md', db.getBook(id).premise); break
+      }
+    })
+    return { status: 'saved' }
+  } catch (error) {
+    log.error('save-book-outline:sync', error)
+    return { status: 'sync-pending', message: '大纲已保存到主库，兼容文件待同步。请检查目录权限后重试同步。' }
+  }
 }
 
 function register(ipcMain: Electron.IpcMain) {
@@ -106,65 +433,40 @@ function register(ipcMain: Electron.IpcMain) {
     const dir = getBookDirById(id)
     if (!dir) return null
     const db = getDB()
-    let outline = null, layeredOutline = null, compass = null, premise = null
-    try {
-      const entries = db.getOutlineEntries(id)
-      if (entries?.length) outline = entries
-      const volumes = db.getVolumes(id)
-      const arcs = db.getArcs(id)
-      const arcChapters = db.getArcChapters(id)
-      if (volumes?.length) {
-        layeredOutline = volumes.map((v: any) => ({
-          index: v.idx, title: v.title, theme: v.theme,
-          arcs: arcs.filter((a: any) => a.volume_idx === v.idx).map((a: any) => ({
-            index: a.idx, title: a.title, goal: a.goal,
-            estimatedChapters: a.estimated_chapters,
-            chapters: arcChapters.filter((ac: any) => ac.volume_idx === v.idx && ac.arc_idx === a.idx)
-              .map((ac: any) => ({ chapter: ac.chapter, title: ac.title, coreEvent: ac.core_event, hook: ac.hook, scenes: ac.scenes })),
-          })),
-        }))
-      }
-      compass = db.getCompass(id)
-    } catch (e: any) { log.error('get-book-outline:sqlite', e) }
-    if (!outline?.length) {
-      outline = readStoreJSONAt(dir, 'outline.json')
+    const pending = pendingOutlineFiles(db, id)
+    let outline = db.getOutlineEntries(id)
+    let layeredOutline = readLayeredOutline(db, id)
+    let compass = db.getCompass(id)
+    if (!outline?.length && !pending.includes('outline')) {
+      outline = readActiveStoreJSONAt(dir, 'outline.json')
       try { if (outline?.length) db.saveOutlineEntries(id, outline) } catch (e: any) { log.error('get-outline:save', e) }
     }
-    if (!layeredOutline?.length) layeredOutline = readStoreJSONAt(dir, 'layered_outline.json')
-    if (!compass) {
-      compass = readStoreJSONAt(dir, 'compass.json')
+    if (!layeredOutline.length && !pending.includes('layered_outline')) layeredOutline = normalizeLayeredOutline(readActiveStoreJSONAt(dir, 'layered_outline.json'))
+    if (!compass && !pending.includes('compass')) {
+      compass = readActiveFirstStoreJSONAt(dir, ['meta/compass.json', 'compass.json'])
       try { if (compass) db.saveCompass(id, compass) } catch (e: any) { log.error('get-outline:save-compass', e) }
     }
-    if (!premise) premise = readStoreTextAt(dir, 'premise.md')
-    return { outline, layeredOutline, compass, premise }
+    const premise = (!pending.includes('premise') ? readStoreTextAt(dir, 'premise.md') : null) ?? db.getBook(id)?.premise ?? ''
+    outline = (Array.isArray(outline) ? outline : []).map(normalizeOutlineEntry)
+    compass = normalizeCompass(compass)
+    return { outline, layeredOutline, compass, premise, syncPending: pending.length > 0 }
   })
 
-  ipcMain.handle('save-book-outline', async (_e: Electron.IpcMainInvokeEvent, id: string, data: any) => {
+  ipcMain.handle('save-book-outline', (_e: Electron.IpcMainInvokeEvent, id: string, data: unknown): WorkspaceSaveResult => {
     const dir = getBookDirById(id)
-    if (!dir) return false
-    const db = getDB()
+    if (!dir || !isOutlineSaveData(data)) return { status: 'failed', message: '作品或大纲数据无效，未保存' }
     try {
-      if (data.outline) db.saveOutlineEntries(id, data.outline)
-      if (data.layeredOutline) {
-        const layered = data.layeredOutline
-        db.saveVolumes(id, layered)
-        const allArcs: any[] = []; const allArcChapters: any[] = []
-        for (const v of layered) {
-          for (const a of (v.arcs || [])) {
-            allArcs.push({ volume_idx: v.index || v.idx || 0, idx: a.index || a.idx || 0, title: a.title, goal: a.goal, estimated_chapters: a.estimatedChapters || a.estimated_chapters || 0 })
-            for (const ac of (a.chapters || [])) allArcChapters.push({ volume_idx: v.index || v.idx || 0, arc_idx: a.index || a.idx || 0, chapter: ac.chapter || 0, title: ac.title, core_event: ac.coreEvent || ac.core_event || '', hook: ac.hook || '', scenes: ac.scenes || [] })
-          }
-        }
-        db.saveArcs(id, allArcs); db.saveArcChapters(id, allArcChapters)
-      }
-      if (data.compass) db.saveCompass(id, data.compass)
-    } catch (e: any) { log.error('save-book-outline:sqlite', e) }
-    // JSON 写（导出格式兼容，不阻塞）
-    if (data.outline) writeJSON(dir, 'outline.json', data.outline)
-    if (data.layeredOutline) writeJSON(dir, 'layered_outline.json', data.layeredOutline)
-    if (data.compass) writeJSON(dir, 'compass.json', data.compass)
-    if (data.premise !== undefined) atomicWriteFileSync(join(dir, 'premise.md'), data.premise)
-    return true
+      getDB().saveBookOutline(id, data)
+    } catch (error) {
+      log.error('save-book-outline:sqlite', error)
+      return { status: 'failed', message: '大纲未保存，数据库修改已取消' }
+    }
+    return syncOutlineFiles(id, dir)
+  })
+
+  ipcMain.handle('retry-book-outline-sync', (_e: Electron.IpcMainInvokeEvent, id: string): WorkspaceSaveResult => {
+    const dir = getBookDirById(id)
+    return dir ? syncOutlineFiles(id, dir) : { status: 'failed', message: '作品不存在或目录不可用' }
   })
 
   // ── 章节 ──
@@ -172,62 +474,90 @@ function register(ipcMain: Electron.IpcMain) {
     const dir = getBookDirById(id)
     if (!dir) return []
     const chDir = getChaptersDir(id)
-    if (chDir) return readdirSync(chDir).filter((f: string) => f.endsWith('.md')).sort().map((file: string) => {
-      const num = parseInt(file.replace('.md', ''), 10)
-      if (isNaN(num)) return null
-      try {
-        const content = readFileSync(join(chDir, file), 'utf8')
-        const title = content.split('\n')[0]?.replace(/^#\s*/, '').trim() || `第${num}章`
-        try { getDB().saveChapter(id, num, content, title) } catch (e: any) { log.error('get-chapters:sync', e) }
-        return { num, title, wordCount: content.length, status: 'completed' }
-      } catch (e: any) { log.warn('get-chapters:read', e?.message || e); return { num, title: `第${num}章`, wordCount: 0, status: 'completed' } }
-    }).filter(Boolean)
-    try {
-      const dbCh = getDB().listChapters(id)
-      return (dbCh || []).map((c: any) => ({ num: c.num, title: c.title || `第${c.num}章`, wordCount: c.word_count || 0, status: c.status || 'completed' }))
-    } catch (e: any) { log.error('get-book-chapters:sqlite', e); return [] }
+    let dbRows: Array<{ num: number; title: string; word_count: number; status: string; updated_at: string }> = []
+    try { dbRows = getDB().listChapters(id) || [] }
+    catch (error) { log.warn('get-book-chapters:db-list', error) }
+    if (chDir) {
+      return readChapterIndex(chDir, dbRows, {
+        onStale: (num, content, title, status) => getDB().saveChapter(id, num, content, title, status),
+        warn: (stage, error) => log.warn(`get-chapters:${stage}`, error),
+      })
+    }
+    return dbRows.map(c => ({ num: c.num, title: c.title || `第${c.num}章`, wordCount: c.word_count || 0, status: c.status || 'completed' }))
   })
 
   ipcMain.handle('get-book-chapter', async (_e: Electron.IpcMainInvokeEvent, id: string, num: number) => {
+    if (!Number.isSafeInteger(num) || num < 1) throw new Error('章节号无效')
     const dir = getBookDirById(id)
-    if (!dir) return null
-    const chFile = join(dir, 'chapters', `${String(num).padStart(2, '0')}.md`)
-    const draftFile = join(dir, 'drafts', `${String(num).padStart(2, '0')}.draft.md`)
-    const planFile = join(dir, 'drafts', `${String(num).padStart(2, '0')}.plan.json`)
-    let content = '', draft = '', plan = null
-    if (existsSync(chFile)) content = readFileSync(chFile, 'utf8')
-    if (!content) {
-      const legacyFile = join(dir, 'output', 'novel', 'chapters', `${String(num).padStart(2, '0')}.md`)
-      if (existsSync(legacyFile)) content = readFileSync(legacyFile, 'utf8')
-    }
-    if (existsSync(draftFile)) draft = readFileSync(draftFile, 'utf8')
-    if (existsSync(planFile)) { try { plan = JSON.parse(readFileSync(planFile, 'utf8')) } catch (e: any) { log.error('get-chapter:plan', e) } }
+    if (!dir) throw new Error('作品不存在或目录不可用')
     try {
-      if (content) getDB().saveChapter(id, num, content, '')
-      if (draft) getDB().saveDraft(id, num, draft)
-      if (plan) getDB().saveChapterPlan(id, num, plan)
-    } catch (e: any) { log.error('get-chapter:sync', e) }
-    if (!content) {
-      try {
-        const dbCh = getDB().getChapter(id, num)
-        const dbDraft = getDB().getDraft(id, num)
-        const dbPlan = getDB().getChapterPlan(id, num)
-        return dbCh ? { num, content: dbCh.content || '', draft: dbDraft?.content || '', plan: dbPlan, title: dbCh.title || '' } : null
-      } catch (e: any) { log.error('get-book-chapter:sqlite', e); return null }
+      const db = getDB()
+      const chapter = db.getChapter(id, num)
+      const draftRow = db.getDraft(id, num)
+      const pendingFinal = db.getConfig(chapterSyncKey(id, num, 'final')) === true
+      const pendingDraft = db.getConfig(chapterSyncKey(id, num, 'draft')) === true
+      let content: string | null = pendingFinal ? chapter?.content ?? null : null
+      let draft: string | null = pendingDraft ? draftRow?.content ?? null : null
+      let plan = null
+      if (content === null) {
+        const chDir = getChaptersDir(id)
+        const file = chDir && findChapterFile(chDir, num)
+        if (file) {
+          try { content = readFileSync(file, 'utf8') }
+          catch (error) { log.warn('get-book-chapter:file', error) }
+        }
+        if (content === null) content = chapter?.content ?? null
+      }
+      if (draft === null) {
+        const file = draftFilePath(dir, num, '.draft.md')
+        if (existsSync(file)) {
+          try { draft = readFileSync(file, 'utf8') }
+          catch (error) { log.warn('get-book-chapter:draft-file', error) }
+        }
+        if (draft === null) draft = draftRow?.content ?? null
+      }
+      const planFile = draftFilePath(dir, num, '.plan.json')
+      if (existsSync(planFile)) {
+        try { plan = JSON.parse(readFileSync(planFile, 'utf8')) }
+        catch (error) { log.warn('get-book-chapter:plan-file', error) }
+      }
+      if (!plan) plan = chapter?.plan ?? db.getChapterPlan(id, num)
+      if (content === null && draft === null && !plan) return null
+      const versions: ChapterVersion[] = ['final', 'draft']
+      const pendingSync = versions.filter(v => db.getConfig(chapterSyncKey(id, num, v)) === true)
+      return { num, content: content ?? '', draft: draft ?? '', plan, title: chapter?.title || getFirstMarkdownTitle(content ?? ''), pendingSync }
+    } catch (error) {
+      log.error('get-book-chapter', error)
+      throw new Error('读取章节失败，请重试')
     }
-    return { num, content, draft, plan, title: getFirstMarkdownTitle(content) || '' }
   })
 
-  ipcMain.handle('save-book-chapter', async (_e: Electron.IpcMainInvokeEvent, id: string, num: number, content: string, title?: string) => {
-    if (!Number.isInteger(num) || num < 1 || typeof content !== 'string') return false
+  ipcMain.handle('save-book-chapter', (_e: Electron.IpcMainInvokeEvent, id: string, num: number, content: string, title?: string, version: ChapterVersion = 'final'): WorkspaceSaveResult => {
+    if (!Number.isSafeInteger(num) || num < 1 || typeof content !== 'string' || (title !== undefined && typeof title !== 'string') ||
+        (version !== 'draft' && version !== 'final')) return { status: 'failed', message: '章节保存参数无效' }
     const dir = getBookDirById(id)
-    if (!dir) return false
-    try { getDB().saveChapter(id, num, content, title || '') } catch (e: any) { log.error('save-chapter', e) }
-    // JSON 写（导出格式兼容，写入 chapters/ 子目录）
-    const chDir = join(dir, 'chapters')
-    if (!existsSync(chDir)) mkdirSync(chDir, { recursive: true })
-    writeJSON(chDir, `${String(num).padStart(2, '0')}.md`, content)
-    return true
+    if (!dir) return { status: 'failed', message: '作品不存在或目录不可用' }
+    const syncKey = chapterSyncKey(id, num, version)
+    try {
+      const db = getDB()
+      db.saveChapterVersion(id, num, version, content, title || (version === 'final' ? getFirstMarkdownTitle(content) : ''))
+    } catch (error) {
+      log.error('save-book-chapter:sqlite', error)
+      return { status: 'failed', message: '章节写入主库失败，请重试' }
+    }
+    try {
+      if (version === 'draft') atomicWriteFileSync(draftFilePath(dir, num, '.draft.md'), content)
+      else {
+        const chDir = getChaptersDir(id) || join(resolveActiveStoreDir(dir), 'chapters')
+        const file = findChapterFile(chDir, num) || join(chDir, `${String(num).padStart(2, '0')}.md`)
+        atomicWriteFileSync(file, content)
+      }
+      getDB().database.prepare('DELETE FROM config WHERE key = ?').run(syncKey)
+      return { status: 'saved' }
+    } catch (error) {
+      log.error('save-book-chapter:file', error)
+      return { status: 'sync-pending', message: '章节已写入主库，但 Markdown 文件未同步，请检查目录权限后再次保存' }
+    }
   })
 
   // ── 角色 ──
@@ -238,7 +568,7 @@ function register(ipcMain: Electron.IpcMain) {
       const chars = getDB().getCharacters(id)
       if (chars?.length) return chars
     } catch (e: any) { log.error('get-characters', e) }
-    const chars = readStoreJSONAt(dir, 'characters.json') || []
+    const chars = readActiveStoreJSONAt(dir, 'characters.json') || []
     try { if (chars.length) getDB().saveCharacters(id, chars) } catch (e: any) { log.error('get-characters:sync', e) }
     return chars
   })
@@ -248,7 +578,7 @@ function register(ipcMain: Electron.IpcMain) {
     if (!dir) return false
     try { getDB().saveCharacters(id, chars) } catch (e: any) { log.error('save-characters', e) }
     // JSON 写用于导出格式兼容
-    writeJSON(dir, 'characters.json', chars)
+    writeStoreJSON(dir, 'characters.json', chars)
     return true
   })
 
@@ -264,13 +594,17 @@ function register(ipcMain: Electron.IpcMain) {
     try {
       timeline = db.getTimelineEvents(id) || []
       foreshadow = db.getForeshadowEntries(id) || []
-      relationships = db.getRelationshipEntries(id) || []
+      relationships = (db.getRelationshipEntries(id) || []).map(normalizeRelationEntry)
       stateChanges = db.getStateChanges(id) || []
     } catch (e: any) { log.error('get-timeline:sqlite', e) }
     if (!timeline.length) timeline = readActiveStoreJSONAt(dir, 'timeline.json') || []
     if (!foreshadow.length) foreshadow = readActiveStoreJSONAt(dir, 'foreshadow_ledger.json') || []
-    if (!relationships.length) relationships = readActiveStoreJSONAt(dir, 'relationship_state.json') || []
+    if (!relationships.length) relationships = (readActiveStoreJSONAt(dir, 'relationship_state.json') || []).map(normalizeRelationEntry)
     if (!stateChanges.length) stateChanges = readActiveStoreJSONAt(dir, 'meta/state_changes.json') || []
+    timeline = (Array.isArray(timeline) ? timeline : []).map(normalizeTimelineEvent)
+    foreshadow = (Array.isArray(foreshadow) ? foreshadow : []).map(normalizeForeshadowEntry)
+    relationships = (Array.isArray(relationships) ? relationships : []).map(normalizeRelationEntry)
+    stateChanges = (Array.isArray(stateChanges) ? stateChanges : []).map(normalizeStateChange)
     try {
       if (timeline.length) getDB().saveTimelineEvents(id, timeline)
       if (foreshadow.length) getDB().saveForeshadowEntries(id, foreshadow)
@@ -286,47 +620,7 @@ function register(ipcMain: Electron.IpcMain) {
     return { timeline, foreshadow, relationships, stateChanges }
   })
 
-  // ── 时间线保存 ──
-  ipcMain.handle('save-book-timeline', async (_e: Electron.IpcMainInvokeEvent, id: string, data: any) => {
-    const dir = getBookDirById(id)
-    if (!dir) return false
-    const db = getDB()
-    try {
-      if (data.timeline) db.saveTimelineEvents(id, data.timeline)
-      if (data.foreshadow) db.saveForeshadowEntries(id, data.foreshadow)
-      if (data.relationships) db.saveRelationshipEntries(id, data.relationships)
-      if (data.stateChanges) db.saveStateChanges(id, data.stateChanges)
-    } catch (e: any) { log.error('save-timeline:sqlite', e) }
-    // JSON 写（导出格式兼容）
-    if (data.timeline) writeJSON(dir, 'timeline.json', data.timeline)
-    if (data.foreshadow) writeJSON(dir, 'foreshadow_ledger.json', data.foreshadow)
-    if (data.relationships) writeJSON(dir, 'relationship_state.json', data.relationships)
-    if (data.stateChanges) {
-      const metaDir = join(dir, 'meta')
-      if (!existsSync(metaDir)) mkdirSync(metaDir, { recursive: true })
-      writeJSON(metaDir, 'state_changes.json', data.stateChanges)
-    }
-    return true
-  })
-
-  // ── 评审 ──
-  ipcMain.handle('get-book-reviews', async (_e: Electron.IpcMainInvokeEvent, id: string) => {
-    const dir = getBookDirById(id)
-    if (!dir) return []
-    try {
-      const reviews = getDB().getReviews(id)
-      if (reviews?.length) return reviews
-    } catch (e: any) { log.error('get-reviews:sqlite', e) }
-    const reviewDir = join(dir, 'reviews')
-    if (!existsSync(reviewDir)) return []
-    const reviews = readdirSync(reviewDir).filter((f: string) => f.endsWith('.json')).map((file: string) => {
-      try { return { ...JSON.parse(readFileSync(join(reviewDir, file), 'utf8')), _file: file } }
-      catch { return null }
-    }).filter(Boolean).sort((a: any, b: any) => (a.chapter || 0) - (b.chapter || 0))
-    try { if (reviews.length) getDB().saveReviews(id, reviews) } catch (e: any) { log.error('get-reviews:sync', e) }
-    return reviews
-  })
-
+  // ── 质量审查 ──
   ipcMain.handle('get-book-audits', async (_e: Electron.IpcMainInvokeEvent, id: string) => {
     try {
       const audits = getDB().getAuditedChapters(id) || []
@@ -337,20 +631,6 @@ function register(ipcMain: Electron.IpcMain) {
     }
   })
 
-  ipcMain.handle('save-book-review', async (_e: Electron.IpcMainInvokeEvent, id: string, review: any) => {
-    const dir = getBookDirById(id)
-    if (!dir || !review) return false
-    const db = getDB()
-    try { db.saveReviews(id, [review]) } catch (e: any) { log.error('save-review:sqlite', e) }
-    // JSON 写（导出格式兼容）
-    const reviewDir = join(dir, 'reviews')
-    if (!existsSync(reviewDir)) mkdirSync(reviewDir, { recursive: true })
-    const chNum = review.chapter || 0
-    const fname = `review-${String(chNum).padStart(2, '0')}.json`
-    writeJSON(reviewDir, fname, review)
-    return true
-  })
-
   // ── 仿写画像 ──
   ipcMain.handle('get-simulation-profile', async (_e: Electron.IpcMainInvokeEvent, bookId: string) => {
     try {
@@ -359,18 +639,9 @@ function register(ipcMain: Electron.IpcMain) {
     } catch (e: any) { log.error('get-sim-profile', e) }
     const dir = getBookDirById(bookId)
     if (!dir) return null
-    const profile = readStoreJSONAt(dir, 'simulation_profile.json')
+    const profile = readActiveFirstStoreJSONAt(dir, ['meta/simulation_profile.json', 'simulation_profile.json'])
     if (profile) { try { getDB().saveSimulationProfile(bookId, profile) } catch (e: any) { log.error('get-sim-profile:sync', e) }; return profile }
     return null
-  })
-
-  ipcMain.handle('save-simulation-profile', async (_e: Electron.IpcMainInvokeEvent, bookId: string, profile: any) => {
-    const dir = getBookDirById(bookId)
-    try {
-      getDB().saveSimulationProfile(bookId, profile)
-      writeJSON(dir, 'simulation_profile.json', profile)
-      return true
-    } catch (e: any) { log.error('save-sim-profile', e); return false }
   })
 
   // ── 用户规则 ──
@@ -380,14 +651,25 @@ function register(ipcMain: Electron.IpcMain) {
     const transform = (row: any) => {
       if (!row) return null
       const s = row.structured || {}
+      const rawFatigue = s.fatigue_words ?? s.fatigueWords
+      const fatigueWords = Array.isArray(rawFatigue)
+        ? rawFatigue.filter((word: any) => typeof word === 'string' && word.trim()).map((word: string) => word.trim())
+        : rawFatigue && typeof rawFatigue === 'object'
+          ? Object.keys(rawFatigue).filter((word) => word.trim())
+          : []
+      const rawRange = s.chapter_words && typeof s.chapter_words === 'object'
+        ? s.chapter_words
+        : s.wordCountRange && typeof s.wordCountRange === 'object' ? s.wordCountRange : null
       return {
         rules: {
           forbiddenCharacters: Array.isArray(s.forbidden_chars) ? s.forbidden_chars : Array.isArray(s.forbiddenCharacters) ? s.forbiddenCharacters : [],
           forbiddenPhrases: Array.isArray(s.forbidden_phrases) ? s.forbidden_phrases : Array.isArray(s.forbiddenPhrases) ? s.forbiddenPhrases : [],
-          wordCountRange: (s.chapter_words && typeof s.chapter_words === 'object') ? s.chapter_words : (s.wordCountRange && typeof s.wordCountRange === 'object') ? s.wordCountRange : { min: 0, max: 0 },
-          fatigueWords: Array.isArray(s.fatigue_words) ? s.fatigue_words : Array.isArray(s.fatigueWords) ? s.fatigueWords : [],
+          wordCountRange: rawRange
+            ? { min: Number(rawRange.min) || 0, max: Number(rawRange.max) || 0 }
+            : { min: 0, max: 0 },
+          fatigueWords,
           stylePreferences: row.preferences || '',
-          tabooTopics: Array.isArray(s.tabooTopics) ? s.tabooTopics : [],
+          tabooTopics: Array.isArray(s.tabooTopics) ? s.tabooTopics : Array.isArray(s.taboo_topics) ? s.taboo_topics : [],
           sources: Array.isArray(row.sources) ? row.sources : [],
           uncertain: Array.isArray(row.uncertain) ? row.uncertain : [],
         },
@@ -399,7 +681,7 @@ function register(ipcMain: Electron.IpcMain) {
       if (row) return transform(row)
     } catch (e: any) { log.error('get-user-rules:sqlite', e) }
     // JSON 回退（引擎写入 meta/user_rules.json）
-    const json = readStoreJSONAt(dir, 'meta/user_rules.json')
+    const json = dir ? readActiveFirstStoreJSONAt(dir, ['meta/user_rules.json', 'user_rules.json']) : null
     if (json) {
       try { getDB().saveUserRules(bookId, json) } catch (e: any) { log.error('get-user-rules:sync', e) }
       return transform(json)
@@ -409,23 +691,60 @@ function register(ipcMain: Electron.IpcMain) {
   ipcMain.handle('save-user-rules', async (_e: Electron.IpcMainInvokeEvent, bookId: string, payload: any) => {
     const dir = getBookDirById(bookId)
     try {
-      const r = payload.rules || {}
+      let existing: any = null
+      try { existing = getDB().getUserRules(bookId) } catch (e: any) { log.error('get-user-rules:read-existing', e) }
+      if (!existing && dir) existing = readActiveFirstStoreJSONAt(dir, ['meta/user_rules.json', 'user_rules.json'])
+      const existingStructured = existing?.structured && typeof existing.structured === 'object' ? existing.structured : {}
+      const existingFatigue = existingStructured.fatigue_words ?? existingStructured.fatigueWords
+      const fatigueThresholds: Record<string, number> = {}
+      if (Array.isArray(existingFatigue)) {
+        for (const word of existingFatigue) {
+          if (typeof word === 'string' && word.trim()) fatigueThresholds[word.trim()] = 1
+        }
+      } else if (existingFatigue && typeof existingFatigue === 'object') {
+        for (const [word, limit] of Object.entries(existingFatigue)) {
+          const value = Number(limit)
+          if (word.trim() && value > 0) fatigueThresholds[word.trim()] = value
+        }
+      }
+      const r = payload?.rules || {}
+      const fatigueWords: Record<string, number> = {}
+      for (const rawWord of Array.isArray(r.fatigueWords) ? r.fatigueWords : []) {
+        const word = String(rawWord).trim()
+        if (word) fatigueWords[word] = fatigueThresholds[word] || 1
+      }
+      const rawRange = r.wordCountRange && typeof r.wordCountRange === 'object' ? r.wordCountRange : null
+      const structured: any = {
+        ...existingStructured,
+        forbidden_chars: Array.isArray(r.forbiddenCharacters) ? r.forbiddenCharacters : [],
+        forbidden_phrases: Array.isArray(r.forbiddenPhrases) ? r.forbiddenPhrases : [],
+        chapter_words: rawRange
+          ? { min: Number(rawRange.min) || 0, max: Number(rawRange.max) || 0 }
+          : { min: 0, max: 0 },
+        fatigue_words: fatigueWords,
+      }
+      delete structured.fatigueWords
+      const tabooTopics = Array.isArray(r.tabooTopics)
+        ? r.tabooTopics
+        : Array.isArray(existingStructured.tabooTopics)
+          ? existingStructured.tabooTopics
+          : Array.isArray(existingStructured.taboo_topics) ? existingStructured.taboo_topics : []
+      structured.tabooTopics = tabooTopics
+      delete structured.taboo_topics
       const dbPayload = {
-        version: payload.version || 1,
-        status: payload.status || 'ready',
-        structured: {
-          forbidden_chars: r.forbiddenCharacters || [],
-          forbidden_phrases: r.forbiddenPhrases || [],
-          chapter_words: r.wordCountRange || { min: 0, max: 0 },
-          fatigue_words: Array.isArray(r.fatigueWords) ? Object.fromEntries(r.fatigueWords.map((w: string) => [w, 1])) : {},
-          tabooTopics: r.tabooTopics || [],
-        },
-        preferences: r.stylePreferences || '',
-        sources: r.sources || [],
-        uncertain: r.uncertain || [],
+        version: payload?.version ?? existing?.version ?? 1,
+        status: payload?.status ?? existing?.status ?? 'ready',
+        structured,
+        preferences: typeof r.stylePreferences === 'string' ? r.stylePreferences : (existing?.preferences || ''),
+        sources: Array.isArray(r.sources) ? r.sources : (Array.isArray(existing?.sources) ? existing.sources : []),
+        uncertain: Array.isArray(r.uncertain) ? r.uncertain : (Array.isArray(existing?.uncertain) ? existing.uncertain : []),
       }
       getDB().saveUserRules(bookId, dbPayload)
-      writeJSON(dir, 'user_rules.json', dbPayload)
+      writeStoreJSON(dir, 'meta/user_rules.json', dbPayload)
+      if (Array.isArray(payload?.directives)) {
+        getDB().saveUserDirectives(bookId, payload.directives)
+        writeStoreJSON(dir, 'meta/user_directives.json', payload.directives)
+      }
       return true
     } catch (e: any) { log.error('save-user-rules', e); return false }
   })
@@ -435,36 +754,36 @@ function register(ipcMain: Electron.IpcMain) {
     const dir = getBookDirById(bookId)
     try {
       const entries = getDB().getCastEntries(bookId)
-      if (entries?.length) return entries
+      if (entries?.length) return entries.map(normalizeCastEntry)
     } catch (e: any) { log.error('get-cast:sqlite', e) }
-    // JSON 回退
-    const entries = readStoreJSONAt(dir, 'cast_ledger.json') || []
+    // JSON 回退（引擎写入 meta/cast_ledger.json）
+    const rawEntries = dir ? (readActiveFirstStoreJSONAt(dir, ['meta/cast_ledger.json', 'cast_ledger.json']) || []) : []
+    const entries = (Array.isArray(rawEntries) ? rawEntries : []).map(normalizeCastEntry)
     try { if (entries.length) getDB().saveCastEntries(bookId, entries) } catch (e: any) { log.error('get-cast:sync', e) }
     return entries
   })
-  ipcMain.handle('save-book-cast', async (_e: Electron.IpcMainInvokeEvent, bookId: string, entries: any) => {
-    const dir = getBookDirById(bookId)
-    try { getDB().saveCastEntries(bookId, entries) } catch (e: any) { log.error('save-cast', e) }
-    writeJSON(dir, 'cast_ledger.json', entries)
-    return true
-  })
-
   // ── 世界观/风格规则 ──
   ipcMain.handle('get-world-rules', async (_e: Electron.IpcMainInvokeEvent, bookId: string) => {
     const dir = getBookDirById(bookId)
+    let dbRules: any[] = []
     try {
-      const rules = getDB().getWorldRules(bookId)
-      if (rules?.length) return rules
+      dbRules = (getDB().getWorldRules(bookId) || []).map(normalizeWorldRule)
     } catch (e: any) { log.error('get-world-rules:sqlite', e) }
-    const rules = readStoreJSONAt(dir, 'world_rules.json') || []
-    try { if (rules.length) getDB().saveWorldRules(bookId, rules) } catch (e: any) { log.error('get-world-rules:sync', e) }
-    return rules
+    if (dbRules.length && dbRules.some((rule) => rule.ruleText.trim())) return dbRules
+    const rawRules = dir ? readActiveStoreJSONAt(dir, 'world_rules.json') : null
+    const jsonRules = (Array.isArray(rawRules) ? rawRules : []).map(normalizeWorldRule)
+    if (jsonRules.length && jsonRules.some((rule) => rule.ruleText.trim())) {
+      try { getDB().saveWorldRules(bookId, jsonRules) } catch (e: any) { log.error('get-world-rules:sync', e) }
+      return jsonRules
+    }
+    return dbRules.length ? dbRules : jsonRules
   })
   ipcMain.handle('save-world-rules', async (_e: Electron.IpcMainInvokeEvent, bookId: string, rules: any) => {
     try {
-      getDB().saveWorldRules(bookId, rules)
       const dir = getBookDirById(bookId)
-      writeJSON(dir, 'world_rules.json', rules)
+      const normalized = (Array.isArray(rules) ? rules : []).map(normalizeWorldRule)
+      getDB().saveWorldRules(bookId, normalized)
+      writeStoreJSON(dir, 'world_rules.json', normalized.map(toStoreWorldRule))
       return true
     }
     catch (e: any) { log.error('save-world-rules', e); return false }
@@ -475,15 +794,19 @@ function register(ipcMain: Electron.IpcMain) {
       const rules = getDB().getStyleRules(bookId)
       if (rules) return rules
     } catch (e: any) { log.error('get-style-rules:sqlite', e) }
-    const rules = readStoreJSONAt(dir, 'style_rules.json')
+    const rules = dir ? readActiveFirstStoreJSONAt(dir, ['meta/style_rules.json', 'style_rules.json']) : null
     if (rules) { try { getDB().saveStyleRules(bookId, rules) } catch (e: any) { log.error('get-style-rules:sync', e) } }
     return rules
   })
   ipcMain.handle('save-style-rules', async (_e: Electron.IpcMainInvokeEvent, bookId: string, rules: any) => {
     try {
-      getDB().saveStyleRules(bookId, rules)
       const dir = getBookDirById(bookId)
-      writeJSON(dir, 'style_rules.json', rules)
+      let existing: any = null
+      try { existing = getDB().getStyleRules(bookId) } catch (e: any) { log.error('get-style-rules:read-existing', e) }
+      if (!existing && dir) existing = readActiveFirstStoreJSONAt(dir, ['meta/style_rules.json', 'style_rules.json'])
+      const normalized = normalizeStyleRules(rules, existing)
+      getDB().saveStyleRules(bookId, normalized)
+      writeStoreJSON(dir, 'meta/style_rules.json', normalized)
       return true
     }
     catch (e: any) { log.error('save-style-rules', e); return false }
@@ -492,7 +815,7 @@ function register(ipcMain: Electron.IpcMain) {
   // ── 运行元/用量 ──
   ipcMain.handle('get-run-meta', async (_e: Electron.IpcMainInvokeEvent, bookId: string) => {
     const dir = getBookDirById(bookId)
-    const fileMeta = readFirstStoreJSONAt(dir, ['run.json', 'meta/run.json'])
+    const fileMeta = dir ? readActiveFirstStoreJSONAt(dir, ['meta/run.json', 'run.json']) : null
     if (fileMeta) {
       try { getDB().saveRunMeta(bookId, fileMeta) } catch (e: any) { log.error('get-run-meta:sync', e) }
       try { return getDB().getRunMeta(bookId) || fileMeta } catch { return fileMeta }
@@ -503,18 +826,9 @@ function register(ipcMain: Electron.IpcMain) {
     } catch (e: any) { log.error('get-run-meta:sqlite', e) }
     return null
   })
-  ipcMain.handle('save-run-meta', async (_e: Electron.IpcMainInvokeEvent, bookId: string, meta: any) => {
-    try {
-      getDB().saveRunMeta(bookId, meta)
-      const dir = getBookDirById(bookId)
-      writeJSON(dir, 'run.json', meta)
-      return true
-    }
-    catch (e: any) { log.error('save-run-meta', e); return false }
-  })
   ipcMain.handle('get-usage-stats', async (_e: Electron.IpcMainInvokeEvent, bookId: string) => {
     const dir = getBookDirById(bookId)
-    const fileStats = readFirstStoreJSONAt(dir, ['usage.json', 'meta/usage.json'])
+    const fileStats = dir ? readActiveFirstStoreJSONAt(dir, ['meta/usage.json', 'usage.json']) : null
     if (fileStats) {
       try {
         getDB().saveUsageStats(bookId, fileStats)
@@ -528,47 +842,24 @@ function register(ipcMain: Electron.IpcMain) {
     } catch (e: any) { log.error('get-usage-stats:sqlite', e) }
     return null
   })
-  ipcMain.handle('save-usage-stats', async (_e: Electron.IpcMainInvokeEvent, bookId: string, stats: any) => {
-    try {
-      getDB().saveUsageStats(bookId, stats)
-      const dir = getBookDirById(bookId)
-      writeJSON(dir, 'usage.json', stats)
-      return true
-    }
-    catch (e: any) { log.error('save-usage-stats', e); return false }
-  })
-
   // ── 摘要 ──
   ipcMain.handle('get-book-summaries', async (_e: Electron.IpcMainInvokeEvent, bookId: string) => {
     const dir = getBookDirById(bookId)
     try {
       const summaries = getDB().getSummaries(bookId)
-      if (summaries?.length) return summaries
+      if (summaries?.length) return summaries.map((s: any) => normalizeSummaryEntry(s)).filter(Boolean)
     } catch (e: any) { log.error('get-summaries:sqlite', e) }
-    // JSON 回退：从 summaries/ 目录读取
-    const sumDir = join(dir, 'summaries')
+    // JSON 回退：从 summaries/ 目录读取引擎命名格式文件
+    if (!dir) return []
+    const sumDir = join(resolveActiveStoreDir(dir), 'summaries')
     if (!existsSync(sumDir)) return []
-    const files = readdirSync(sumDir).filter((f: string) => f.endsWith('.json'))
-    const summaries = files.map((file: string) => readStoreJSONAt(sumDir, file)).filter(Boolean)
+    const files = readdirSync(sumDir)
+      .filter((f: string) => /^\d+\.json$|^arc-v\d+a\d+\.json$|^vol-v\d+\.json$/.test(f))
+      .sort()
+    const summaries = files.map((file: string) => normalizeSummaryEntry(readStoreJSONAt(sumDir, file))).filter(Boolean)
     try { if (summaries.length) getDB().saveSummaries(bookId, summaries) } catch (e: any) { log.error('get-summaries:sync', e) }
     return summaries
   })
-  ipcMain.handle('save-book-summaries', async (_e: Electron.IpcMainInvokeEvent, bookId: string, summaries: any) => {
-    try {
-      getDB().saveSummaries(bookId, summaries)
-      const dir = getBookDirById(bookId)
-      const sumDir = join(dir, 'summaries')
-      if (!existsSync(sumDir)) mkdirSync(sumDir, { recursive: true })
-      for (const s of (summaries || [])) {
-        const refKey = s.ref_key || String(s.chapter || '')
-        const fname = s.type === 'chapter' ? `chapter-${refKey}.json` : s.type === 'arc' ? `arc-${refKey}.json` : `volume-${refKey}.json`
-        writeJSON(sumDir, fname, s)
-      }
-      return true
-    }
-    catch (e: any) { log.error('save-summaries', e); return false }
-  })
-
   // ── 用户指令 ──
   ipcMain.handle('get-user-directives', async (_e: Electron.IpcMainInvokeEvent, bookId: string) => {
     const dir = getBookDirById(bookId)
@@ -576,22 +867,10 @@ function register(ipcMain: Electron.IpcMain) {
       const directives = getDB().getUserDirectives(bookId)
       if (directives?.length) return directives
     } catch (e: any) { log.error('get-directives:sqlite', e) }
-    const directives = readStoreJSONAt(dir, 'meta/user_directives.json') || []
+    const directives = dir ? (readActiveStoreJSONAt(dir, 'meta/user_directives.json') || []) : []
     try { if (directives.length) getDB().saveUserDirectives(bookId, directives) } catch (e: any) { log.error('get-directives:sync', e) }
     return directives
   })
-  ipcMain.handle('save-user-directives', async (_e: Electron.IpcMainInvokeEvent, bookId: string, directives: any) => {
-    try {
-      getDB().saveUserDirectives(bookId, directives)
-      const dir = getBookDirById(bookId)
-      const metaDir = join(dir, 'meta')
-      if (!existsSync(metaDir)) mkdirSync(metaDir, { recursive: true })
-      writeJSON(metaDir, 'user_directives.json', directives)
-      return true
-    }
-    catch (e: any) { log.error('save-directives', e); return false }
-  })
-
   // ── 全局搜索 ──
   ipcMain.handle('search-book', async (_e: Electron.IpcMainInvokeEvent, bookId: string, query: string) => {
     const q = query.toLowerCase().trim()
@@ -599,7 +878,7 @@ function register(ipcMain: Electron.IpcMain) {
     try {
       const db = getDB()
       // 章节搜索
-      const chapters = db.getChapters(bookId)
+      const chapters = db.listChapters(bookId)
         .filter((ch: any) => (ch.title || '').toLowerCase().includes(q))
         .map((ch: any) => ({ type: 'chapter', num: ch.num, title: ch.title, match: ch.title }))
       // 角色搜索
@@ -666,27 +945,11 @@ function register(ipcMain: Electron.IpcMain) {
         const cleanedContent = lines.join('\n')
         atomicWriteFileSync(filePath, cleanedContent)
         // 更新 SQLite
-        try { db.saveChapter(bookId, num, cleanedContent, cleanTitle) } catch (e: any) { log.error('batch-clean:save', e) }
+        try { saveChapterPreservingStatus(db, bookId, num, cleanedContent, cleanTitle) } catch (e: any) { log.error('batch-clean:save', e) }
         cleaned++
       }
     }
     return { cleaned, total: files.length }
-  })
-
-  // ── AI 批量生成章节标题 ──
-  ipcMain.handle('batch-generate-titles', async (_e: Electron.IpcMainInvokeEvent, bookId: string) => {
-    const dir = getBookDirById(bookId)
-    if (!dir) return { success: false, error: '未找到书籍目录' }
-    const db = getDB()
-    const chDir = join(dir, 'chapters')
-    if (!existsSync(chDir)) return { success: false, error: '未找到章节目录' }
-
-    // 读取 provider 配置
-    let providerConfig: any
-    try { providerConfig = db.getConfig('provider_config') } catch (e: any) { log.error('batch-gen:config', e) }
-    if (!providerConfig) return { success: false, error: '未配置 API Provider，请先在模型管理中设置' }
-    // batch-generate-titles 已合并进 batch-audit-book，此 handler 保留为兼容
-    return { success: false, updated: 0, total: 0, error: '批量生成标题已合并到质量审查，请前往质量审查页执行' }
   })
 
   // ── 全书评审修复 Agent ──
@@ -695,12 +958,8 @@ function register(ipcMain: Electron.IpcMain) {
     const dir = getBookDirById(bookId)
     if (!dir) return { success: false, error: '未找到书籍目录' }
     const db = getDB()
-    let chDir = join(dir, 'chapters')
-    if (!existsSync(chDir)) {
-      // 兼容旧目录结构：历史引擎输出在 output/novel/chapters/
-      chDir = join(dir, 'output', 'novel', 'chapters')
-      if (!existsSync(chDir)) return { success: false, error: '未找到章节目录' }
-    }
+    const chDir = getChaptersDir(bookId)
+    if (!chDir) return { success: false, error: '未找到章节目录' }
 
     // 重置取消标记
     state.auditCanceled = false
@@ -713,12 +972,16 @@ function register(ipcMain: Electron.IpcMain) {
     const model = providerConfig.model || ''
     if (!providerKey || !model) { log.error('batch-audit:no-provider-model', providerKey, model); return { success: false, error: '未配置写作 Provider/Model' } }
     const provider = providerConfig.providers?.[providerKey]
-    if (!provider?.api_key) { log.error('batch-audit:no-api-key', providerKey); return { success: false, error: 'API Key 未设置' } }
+    const baseUrl = (provider?.base_url || '').replace(/\/+$/, '')
+    if (!baseUrl) { log.error('batch-audit:no-base-url', providerKey); return { success: false, error: 'Provider Base URL 未设置' } }
+    const { validateProviderUrlResolved, isLocalProviderUrl, providerFetch } = require('../provider-service')
+    if (!provider?.api_key && !isLocalProviderUrl(baseUrl)) { log.error('batch-audit:no-api-key', providerKey); return { success: false, error: 'API Key 未设置' } }
+    const apiUrl = baseUrl.includes('/chat/completions') ? baseUrl : baseUrl + '/chat/completions'
+    const remoteApiUrl = await validateProviderUrlResolved(apiUrl)
+    if (!remoteApiUrl) return { success: false, error: 'Provider URL 无效：公网地址需使用 HTTPS，本地或内网地址可使用 HTTP' }
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+    if (provider.api_key) headers['Authorization'] = 'Bearer ' + provider.api_key
     log.info(`batch-audit:provider ok key=${providerKey} model=${model}`)
-
-    const baseUrl = (provider.base_url || '').replace(/\/+$/, '')
-    const apiUrl = baseUrl + '/chat/completions'
-    const headers = { 'Authorization': 'Bearer ' + provider.api_key, 'Content-Type': 'application/json' }
 
     // 加载上下文：大纲 + 角色 + 时间线 + 伏笔 + 配角名册 + 状态变化
     let outline: any[] = []
@@ -749,7 +1012,7 @@ function register(ipcMain: Electron.IpcMain) {
       // 追踪不可逆状态变更（死亡/重伤/失踪/退场等）
       if (['status', '生死', '状态', 'health', 'hp', '生命'].includes(sc.field || '')) {
         if (!charIrreversibleStates.has(sc.entity)) charIrreversibleStates.set(sc.entity, [])
-        charIrreversibleStates.get(sc.entity)!.push({ field: sc.field, value: sc.new_value, chapter: ch })
+        charIrreversibleStates.get(sc.entity)!.push({ field: sc.field, value: sc.newValue ?? sc.new_value ?? '', chapter: ch })
       }
     }
     // 按章节构建时间线索引
@@ -852,15 +1115,15 @@ function register(ipcMain: Electron.IpcMain) {
         : '无'
 
       // 本章伏笔
-      const chForeshadow = foreshadowEntries.filter((f: any) => f.planted_at === num || f.resolved_at === num)
+      const chForeshadow = foreshadowEntries.filter((f: any) => (f.plantedAt ?? f.planted_at) === num || (f.resolvedAt ?? f.resolved_at) === num)
       const foreshadowInfo = chForeshadow.length > 0
-        ? chForeshadow.map((f: any) => `[${f.status}] ${f.description}（章${f.planted_at}→章${f.resolved_at || '?'}）`).join('\n')
+        ? chForeshadow.map((f: any) => `[${f.status}] ${f.description}（章${f.plantedAt ?? f.planted_at}→章${(f.resolvedAt ?? f.resolved_at) || '?'}）`).join('\n')
         : '无'
 
       // 本章角色状态变化
       const chStateChanges = stateChangesByChapter.get(num) || []
       const stateChangeInfo = chStateChanges.length > 0
-        ? chStateChanges.map((s: any) => `${s.entity}: ${s.field} → ${s.new_value}（原: ${s.old_value || '无'}，原因: ${s.reason || '未知'}）`).join('\n')
+        ? chStateChanges.map((s: any) => `${s.entity}: ${s.field} → ${s.newValue ?? s.new_value}（原: ${s.oldValue ?? s.old_value ?? '无'}，原因: ${s.reason || '未知'}）`).join('\n')
         : '无'
 
       // 至今为止已死亡/重伤/退场的角色（用于检测"死而复生"问题）
@@ -976,7 +1239,7 @@ ${reviewContent}
         log.info(`batch-audit:ch${num} reviewing wordCount=${wordCount}`)
 
       try {
-        const resp = await fetch(apiUrl, {
+        const resp = await providerFetch(remoteApiUrl.toString(), {
           method: 'POST',
           headers,
           body: JSON.stringify({
@@ -986,6 +1249,7 @@ ${reviewContent}
             max_tokens: 4096,
             response_format: { type: 'json_object' },
           }),
+          redirect: 'error',
           signal: AbortSignal.timeout(60000),
         })
         if (!resp.ok) {
@@ -1032,7 +1296,7 @@ ${reviewContent}
         if (finalContent !== fullContent) {
           if (apply) {
             atomicWriteFileSync(filePath, finalContent)
-            try { db.saveChapter(bookId, num, finalContent, targetTitle || oldTitle) } catch (e: any) { log.error('batch-audit:save-content', e) }
+            try { saveChapterPreservingStatus(db, bookId, num, finalContent, targetTitle || oldTitle) } catch (e: any) { log.error('batch-audit:save-content', e) }
           }
           if (correctedContent && correctedContent.trim() !== fullContent.trim()) applied.push('正文修正')
         }
@@ -1152,7 +1416,8 @@ ${reviewContent}
 
     for (const audit of audits) {
       const num = audit.chapter
-      const data = JSON.parse(audit.review_data || '{}')
+      let data: any = {}
+      try { data = JSON.parse(audit.review_data || '{}') } catch { data = {} }
       if (data.fix_applied_at) {
         skip(num, 'already_applied', '修复已应用')
         continue
@@ -1203,7 +1468,7 @@ ${reviewContent}
         const chapterChanges: any[] = []
         if (normalizedContent.trim() !== originalContent.trim()) {
           atomicWriteFileSync(filePath, normalizedContent)
-          try { db.saveChapter(bookId, num, normalizedContent, correctedTitle) } catch (e: any) { log.error('batch-apply:save-content', e) }
+          try { saveChapterPreservingStatus(db, bookId, num, normalizedContent, correctedTitle) } catch (e: any) { log.error('batch-apply:save-content', e) }
           contentFixed++
           chapterChanges.push({ chapter: num, type: 'content', oldTitle, newTitle: correctedTitle })
           if (correctedTitle !== oldTitle) {
@@ -1221,10 +1486,11 @@ ${reviewContent}
       }
 
       if (suggestedTitle && suggestedTitle !== oldTitle) {
-        lines[0] = `# ${suggestedTitle}`
+        if (titleMatch) lines[0] = `# ${suggestedTitle}`
+        else lines.unshift(`# ${suggestedTitle}`)
         const newContent = lines.join('\n')
-          atomicWriteFileSync(filePath, newContent)
-        try { db.saveChapter(bookId, num, newContent, suggestedTitle) } catch (e: any) { log.error('batch-apply:save-title', e) }
+        atomicWriteFileSync(filePath, newContent)
+        try { saveChapterPreservingStatus(db, bookId, num, newContent, suggestedTitle) } catch (e: any) { log.error('batch-apply:save-title', e) }
         titleUpdated++
         applied.push({ chapter: num, type: 'title', oldTitle, newTitle: suggestedTitle })
       }

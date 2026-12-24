@@ -1,5 +1,4 @@
-import { useState, useEffect } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useState, useEffect, useRef } from 'react'
 import BookNavSidebar from '@/components/BookNavSidebar'
 import { useBookId } from '@/hooks/useBookId'
 import { useExpandSet } from '@/hooks/useExpandSet'
@@ -11,22 +10,46 @@ interface SummaryEntry {
   summary: string; characters: string[]; keyEvents: string[]
 }
 
+function formatSummaryLabel(tab: SummaryEntry['type'], refKey: string, index: number) {
+  if (tab === 'chapter') return refKey ? `第${refKey}章` : `章节 ${index + 1}`
+  if (tab === 'arc') {
+    const match = refKey.match(/^arc-v(\d+)a(\d+)$/)
+    if (match) return `第${Number(match[1])}卷 · 第${Number(match[2])}弧`
+    return refKey || `弧 ${index + 1}`
+  }
+  const match = refKey.match(/^vol-v(\d+)$/)
+  if (match) return `第${Number(match[1])}卷`
+  return refKey || `卷 ${index + 1}`
+}
+
 export default function SummaryPage() {
   const id = useBookId()
-  const navigate = useNavigate()
   const [summaries, setSummaries] = useState<SummaryEntry[]>([])
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
   const [tab, setTab] = useState<'chapter' | 'arc' | 'volume'>('chapter')
   const expand = useExpandSet<string>()
+  const loadSeqRef = useRef(0)
 
-  useEffect(() => { loadData() }, [id])
+  useEffect(() => {
+    void loadData()
+    return () => { loadSeqRef.current++ }
+  }, [id])
 
   async function loadData() {
-    if (!id || !window.electronAPI) return
+    if (!id || !window.electronAPI) { setLoading(false); return }
+    const seq = ++loadSeqRef.current
     setLoading(true)
-    const data = await window.electronAPI.getBookSummaries(id)
-    setSummaries(data || [])
-    setLoading(false)
+    setError('')
+    try {
+      const data = await window.electronAPI.getBookSummaries(id)
+      if (seq !== loadSeqRef.current) return
+      setSummaries(Array.isArray(data) ? data : [])
+    } catch (e: any) {
+      if (seq === loadSeqRef.current) setError(e?.message || '加载摘要失败')
+    } finally {
+      if (seq === loadSeqRef.current) setLoading(false)
+    }
   }
 
   const grouped = summaries.reduce<Record<string, SummaryEntry[]>>((acc, s) => {
@@ -61,6 +84,13 @@ export default function SummaryPage() {
           onSelect={(k) => setTab(k as typeof tab)}
         />
 
+        {error && (
+          <div className="card mb-12 flex-row items-center gap-12" style={{ borderColor: 'var(--color-error)' }}>
+            <span className="text-error text-sm flex-1">加载失败：{error}</span>
+            <button className="welcome-mode-btn text-xs" onClick={() => void loadData()}>重试</button>
+          </div>
+        )}
+
         <div className="flex-1 scroll-y">
           {currentList.length === 0 ? (
             <div className="text-dim text-center mt-60">
@@ -68,13 +98,11 @@ export default function SummaryPage() {
               <div style={{ fontSize: 14 }}>暂无{tab === 'chapter' ? '章节' : tab === 'arc' ? '弧' : '卷'}摘要</div>
             </div>
           ) : (
-            currentList.map((entry) => {
+            currentList.map((entry, entryIndex) => {
               const refKey = String(entry.refKey ?? '')
-              const key = refKey || String(currentList.indexOf(entry))
+              const key = refKey || String(entryIndex)
               const isOpen = expand.isExpanded(key)
-              const label = tab === 'chapter' ? (refKey ? `第${refKey}章` : `章节 ${currentList.indexOf(entry) + 1}`) :
-                tab === 'arc' ? refKey.replace('arc-', '弧 ').replace('v', '第').replace('a', '弧') :
-                refKey.replace('vol-', '第').replace('v', '卷 ')
+              const label = formatSummaryLabel(tab, refKey, entryIndex)
               return (
                 <div key={key} className="mb-8">
                   <div className="cursor-clickable flex-row items-center gap-8 card"

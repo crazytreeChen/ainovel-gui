@@ -1,4 +1,5 @@
 import type { ProviderItem } from '@/pages/ModelsPage'
+import { isLocalProviderUrl } from '@/lib/utils/providerUrl'
 
 interface ProviderEditPanelProps {
   item: ProviderItem
@@ -23,6 +24,8 @@ export default function ProviderEditPanel({
   item, enabled, fetching, fetchError, presets,
   onUpdate, onFetch, onSetEnabled, onRemoveCustom,
 }: ProviderEditPanelProps) {
+  const localProvider = isLocalProviderUrl(item.baseUrl)
+  const missingKey = !item.apiKey.trim() && !localProvider
   return (
     <div className="card border-bottom" style={{ borderColor: 'var(--color-accent)', padding: 16, marginBottom: 12 }}>
       <div className="flex-row items-center justify-between mb-12">
@@ -52,12 +55,13 @@ export default function ProviderEditPanel({
         <input value={item.apiKey} onChange={e => onUpdate(item.key, 'apiKey', e.target.value)}
           placeholder="API Key" type="password" style={inputStyle} />
         <button className="welcome-mode-btn btn-sm" onClick={() => onFetch(item.key)}
-          disabled={fetching !== null || !item.apiKey.trim()}
-          title={!item.apiKey.trim() ? '请先填写 API Key' : undefined}>
+          disabled={fetching !== null || missingKey}
+          title={missingKey ? '请先填写 API Key' : undefined}>
           {fetching === item.key ? '获取中...' : '获取模型'}
         </button>
       </div>
-      {!item.apiKey.trim() && <div className="text-muted text-xs mb-8">请先填写 API Key</div>}
+      {missingKey && <div className="text-muted text-xs mb-8">请先填写 API Key</div>}
+      {localProvider && <div className="text-muted text-xs mb-8">本地 Provider 可不填 API Key</div>}
       {fetchError && <div className="text-error text-sm mb-8" role="alert">{fetchError}</div>}
 
       {item.models.length > 0 && (

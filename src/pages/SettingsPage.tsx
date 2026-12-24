@@ -26,29 +26,52 @@ export default function SettingsPage() {
   const [dailyGoal, setDailyGoal] = useState(2000)
   const [weeklyGoal, setWeeklyGoal] = useState(10000)
   const [goalLoaded, setGoalLoaded] = useState(false)
+  const [loadError, setLoadError] = useState('')
 
-  useEffect(() => {
-    async function load() {
-      if (!window.electronAPI) return
-      const dir = await window.electronAPI.getGuiDataDir()
+  async function loadSettings() {
+    if (!window.electronAPI) return
+    setLoadError('')
+    try {
+      const [dir, bin, dg, wg] = await Promise.all([
+        window.electronAPI.getGuiDataDir(),
+        window.electronAPI.checkBinary(),
+        window.electronAPI.loadConfigValue('writing_daily_goal'),
+        window.electronAPI.loadConfigValue('writing_weekly_goal'),
+      ])
       setDataDir(dir)
-      const bin = await window.electronAPI.checkBinary()
       setBinaryInfo(bin)
-      // 加载写作目标
-      const dg = await window.electronAPI.loadConfigValue('writing_daily_goal')
       if (dg) setDailyGoal(dg)
-      const wg = await window.electronAPI.loadConfigValue('writing_weekly_goal')
       if (wg) setWeeklyGoal(wg)
       setGoalLoaded(true)
+    } catch (e: any) {
+      setLoadError(e?.message || '加载设置失败')
+      setGoalLoaded(true)
     }
-    load()
+  }
+
+  useEffect(() => {
+    void loadSettings()
   }, [])
 
   async function handleSaveGoal() {
     if (!window.electronAPI) return
-    await window.electronAPI.saveConfigValue('writing_daily_goal', dailyGoal)
-    await window.electronAPI.saveConfigValue('writing_weekly_goal', weeklyGoal)
-    showToast('写作目标已保存', 'success')
+    const daily = Number(dailyGoal)
+    const weekly = Number(weeklyGoal)
+    if (!Number.isFinite(daily) || daily < 100) {
+      showToast('每日目标不能低于 100 字', 'error')
+      return
+    }
+    if (!Number.isFinite(weekly) || weekly < 500) {
+      showToast('每周目标不能低于 500 字', 'error')
+      return
+    }
+    try {
+      await window.electronAPI.saveConfigValue('writing_daily_goal', daily)
+      await window.electronAPI.saveConfigValue('writing_weekly_goal', weekly)
+      showToast('写作目标已保存', 'success')
+    } catch (e: any) {
+      showToast('保存写作目标失败: ' + (e?.message || e), 'error')
+    }
   }
 
   useEffect(() => {
@@ -94,7 +117,13 @@ export default function SettingsPage() {
 
   async function handleInstall() {
     if (!window.electronAPI || !downloadPath) return
-    await window.electronAPI.installUpdate(downloadPath)
+    try {
+      await window.electronAPI.installUpdate(downloadPath)
+    } catch (e: any) {
+      const message = e?.message || String(e)
+      setUpdateError('安装更新失败: ' + message)
+      showToast('安装更新失败: ' + message, 'error')
+    }
   }
 
   async function handleBackup() {
@@ -135,18 +164,28 @@ export default function SettingsPage() {
         <h2 className="mono text-accent m-0 text-lg">系统设置</h2>
       </div>
 
+      {loadError && (
+        <div className="card mb-12 flex-row items-center gap-12" style={{ borderColor: 'var(--color-error)' }}>
+          <span className="text-error text-sm flex-1">加载失败：{loadError}</span>
+          <button className="welcome-mode-btn text-xs" onClick={() => void loadSettings()}>重试</button>
+        </div>
+      )}
+
       {/* 数据存储 */}
       <div className="card mb-12">
         <div className="sidebar-section-header mb-8">数据存储</div>
         <div className="text-dim mono text-sm">{dataDir || '~/.ainovel-gui/'}</div>
-        <div className="mt-8 text-xs flex-row gap-12 flex-wrap">
-          <span className="text-dim">数据库: ~9.7 MB</span>
-          <span className="text-dim">· 1 本书</span>
-          <span className="text-dim">· 3,038 条记录</span>
-        </div>
         <div className="text-dim text-xs mt-8">
           💡 所有数据保存在 SQLite 中，可直接复制迁移
         </div>
+      </div>
+
+      <div className="card mb-12 flex-between flex-wrap gap-12">
+        <div>
+          <div className="sidebar-section-header mb-8">应用日志</div>
+          <div className="text-muted text-sm">查看实时日志、调整记录级别与保留期限，或导出排查问题。</div>
+        </div>
+        <button className="welcome-mode-btn" onClick={() => navigate('/settings/logs')}>日志控制台 →</button>
       </div>
 
       {/* 内置引擎状态 */}
@@ -172,7 +211,7 @@ export default function SettingsPage() {
               ['📚', '书籍管理', true] as const,
               ['📋', '大纲编辑', true] as const,
               ['✍️', '章节管理', true] as const,
-              ['👤', '角色管理', true] as const,
+              ['👤', '角色与关系', true] as const,
               ['⏳', '时间线', true] as const,
               ['📊', '质量审查', true] as const,
               ['🤖', 'AI 写作', !!binaryInfo?.available] as const,
@@ -292,7 +331,7 @@ export default function SettingsPage() {
             <button className="welcome-mode-btn active text-sm mt-16" onClick={handleSaveGoal}>保存目标</button>
           </div>
           <div className="text-dim text-xs mt-8">
-            💡 目标数据保存在本地，在工作台侧栏可查看进度
+            💡 目标保存在本地，工作台侧栏会显示今日与本周进度
           </div>
         </div>
       )}

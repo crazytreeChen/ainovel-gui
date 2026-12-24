@@ -6,18 +6,19 @@ export interface CommandItem {
   name: string
   usage: string
   desc: string
+  group: 'system' | 'analysis' | 'writing'
 }
 
 export const COMMANDS: CommandItem[] = [
-  { name: 'help', usage: '/help', desc: '查看命令列表' },
-  { name: 'model', usage: '/model [role]', desc: '切换默认或角色模型' },
-  { name: 'diag', usage: '/diag', desc: '诊断小说创作健康度' },
-  { name: 'import', usage: '/import <path> [from=N]', desc: '反推外部小说续写' },
-  { name: 'export', usage: '/export [path] [from=N] [to=M]', desc: '导出已完成章节' },
-  { name: 'cocreate', usage: '/cocreate', desc: '共创规划后续阶段走向' },
-  { name: 'simulate', usage: '/simulate', desc: '生成仿写画像' },
-  { name: 'importsim', usage: '/importsim <file>', desc: '导入仿写画像' },
-  { name: 'clear', usage: '/clear', desc: '清空实时输出面板' },
+  { name: 'help', usage: '/help', desc: '查看命令列表', group: 'system' },
+  { name: 'model', usage: '/model [role]', desc: '切换默认或角色模型', group: 'system' },
+  { name: 'diag', usage: '/diag', desc: '诊断小说创作健康度', group: 'analysis' },
+  { name: 'import', usage: '/import <path> [from=N]', desc: '反推外部小说续写', group: 'writing' },
+  { name: 'export', usage: '/export [path] [from=N] [to=M]', desc: '导出已完成章节', group: 'writing' },
+  { name: 'cocreate', usage: '/cocreate', desc: '共创规划后续阶段走向', group: 'writing' },
+  { name: 'simulate', usage: '/simulate', desc: '生成仿写画像', group: 'writing' },
+  { name: 'importsim', usage: '/importsim <file>', desc: '导入仿写画像', group: 'writing' },
+  { name: 'clear', usage: '/clear', desc: '清空实时输出面板', group: 'system' },
 ]
 
 export interface UseCommandPaletteReturn {

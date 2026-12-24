@@ -36,7 +36,7 @@ CREATE TABLE IF NOT EXISTS user_rules (book_id TEXT PRIMARY KEY REFERENCES books
 CREATE TABLE IF NOT EXISTS simulation_profiles (book_id TEXT PRIMARY KEY REFERENCES books(id), profile TEXT DEFAULT '{}');
 CREATE TABLE IF NOT EXISTS user_directives (id INTEGER PRIMARY KEY AUTOINCREMENT, book_id TEXT NOT NULL REFERENCES books(id), text TEXT NOT NULL, chapter INTEGER DEFAULT 0, total_chapters INTEGER DEFAULT 0, created_at TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS config (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS chapter_audits (book_id TEXT NOT NULL, chapter INTEGER NOT NULL, reviewed_at TEXT NOT NULL, review_data TEXT DEFAULT '{}', PRIMARY KEY (book_id, chapter));
+CREATE TABLE IF NOT EXISTS chapter_audits (book_id TEXT NOT NULL, chapter INTEGER NOT NULL, reviewed_at TEXT NOT NULL, review_data TEXT DEFAULT '{}', content_hash TEXT DEFAULT '', PRIMARY KEY (book_id, chapter));
 CREATE INDEX IF NOT EXISTS idx_outline_book ON outline_entries(book_id, chapter);
 CREATE INDEX IF NOT EXISTS idx_chapters_book ON chapters(book_id, num);
 CREATE INDEX IF NOT EXISTS idx_characters_book ON characters_t(book_id, name);
@@ -50,66 +50,82 @@ class AppDatabase {
     const dir = pathM.dirname(dbPath)
     if (!fsM.existsSync(dir)) fsM.mkdirSync(dir, { recursive: true })
     this.database = new Database(dbPath)
-    this.database.pragma('journal_mode = WAL')
-    this.database.pragma('foreign_keys = ON')
-    this.migrate()
+    try {
+      this.database.pragma('journal_mode = WAL')
+      this.database.pragma('foreign_keys = ON')
+      this.migrate()
+    } catch (error) {
+      this.database.close()
+      throw error
+    }
   }
 
   migrate() {
     this.database.exec('CREATE TABLE IF NOT EXISTS _meta (key TEXT PRIMARY KEY, value TEXT)')
-    const row = this.database.prepare('SELECT value FROM _meta WHERE key = ?').get('schema_version') as any
-    let version = row ? parseInt(row.value) : 0
+    // 整个迁移过程放在事务内：任一步失败则回滚，避免 Schema 与 schema_version 不一致。
+    this.database.transaction(() => {
+      const row = this.database.prepare('SELECT value FROM _meta WHERE key = ?').get('schema_version') as any
+      const parsed = row ? Number(row.value) : 0
+      let version = Number.isInteger(parsed) && parsed >= 0 ? parsed : 0
 
-    const hasColumn = (table: string, col: string) => {
-      const cols = this.database.prepare(`PRAGMA table_info(${table})`).all() as any[]
-      return cols.some((c: any) => c.name === col)
-    }
+      const hasColumn = (table: string, col: string) => {
+        const cols = this.database.prepare(`PRAGMA table_info(${table})`).all() as any[]
+        return cols.some((c: any) => c.name === col)
+      }
 
-    if (version < 1) {
-      this.database.exec(SCHEMA_SQL)
-      version = 1
-    }
+      if (version < 1) {
+        this.database.exec(SCHEMA_SQL)
+        version = 1
+      }
 
-    if (version < 2) {
-      // 清理 chapters 表重复数据（旧版 INSERT OR REPLACE 因自增主键产生重复行）
-      this.database.exec(`DELETE FROM chapters WHERE id NOT IN (SELECT MIN(id) FROM chapters GROUP BY book_id, num)`)
-      this.database.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_chapters_book_num ON chapters(book_id, num)`)
-      version = 2
-    }
+      if (version < 2) {
+        // 清理 chapters 表重复数据（旧版 INSERT OR REPLACE 因自增主键产生重复行）
+        this.database.exec(`DELETE FROM chapters WHERE id NOT IN (SELECT MIN(id) FROM chapters GROUP BY book_id, num)`)
+        this.database.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_chapters_book_num ON chapters(book_id, num)`)
+        version = 2
+      }
 
-    if (version < 3) {
-      // 清理 drafts 表重复数据
-      this.database.exec(`DELETE FROM drafts WHERE id NOT IN (SELECT MIN(id) FROM drafts GROUP BY book_id, num)`)
-      this.database.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_drafts_book_num ON drafts(book_id, num)`)
+      if (version < 3) {
+        // 清理 drafts 表重复数据
+        this.database.exec(`DELETE FROM drafts WHERE id NOT IN (SELECT MIN(id) FROM drafts GROUP BY book_id, num)`)
+        this.database.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_drafts_book_num ON drafts(book_id, num)`)
 
-      // 清理 chapter_plans 表重复数据
-      this.database.exec(`DELETE FROM chapter_plans WHERE id NOT IN (SELECT MIN(id) FROM chapter_plans GROUP BY book_id, chapter)`)
-      this.database.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_chapter_plans_book_chapter ON chapter_plans(book_id, chapter)`)
+        // 清理 chapter_plans 表重复数据
+        this.database.exec(`DELETE FROM chapter_plans WHERE id NOT IN (SELECT MIN(id) FROM chapter_plans GROUP BY book_id, chapter)`)
+        this.database.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_chapter_plans_book_chapter ON chapter_plans(book_id, chapter)`)
 
-      // 新增列（若不存在则添加）
-      if (!hasColumn('books', 'tags')) this.database.exec('ALTER TABLE books ADD COLUMN tags TEXT DEFAULT ""')
-      if (!hasColumn('characters_t', 'avatar')) this.database.exec('ALTER TABLE characters_t ADD COLUMN avatar TEXT DEFAULT ""')
+        // 新增列（若不存在则添加）
+        if (!hasColumn('books', 'tags')) this.database.exec('ALTER TABLE books ADD COLUMN tags TEXT DEFAULT ""')
+        if (!hasColumn('characters_t', 'avatar')) this.database.exec('ALTER TABLE characters_t ADD COLUMN avatar TEXT DEFAULT ""')
 
-      // 补充高频查询索引
-      this.database.exec(`CREATE INDEX IF NOT EXISTS idx_cast_entries_book ON cast_entries(book_id)`)
-      this.database.exec(`CREATE INDEX IF NOT EXISTS idx_timeline_events_book_chapter ON timeline_events(book_id, chapter)`)
-      this.database.exec(`CREATE INDEX IF NOT EXISTS idx_foreshadow_entries_book ON foreshadow_entries(book_id)`)
-      this.database.exec(`CREATE INDEX IF NOT EXISTS idx_relationship_entries_book ON relationship_entries(book_id)`)
-      this.database.exec(`CREATE INDEX IF NOT EXISTS idx_state_changes_book_chapter ON state_changes(book_id, chapter)`)
-      this.database.exec(`CREATE INDEX IF NOT EXISTS idx_summaries_book_type ON summaries(book_id, type)`)
-      this.database.exec(`CREATE INDEX IF NOT EXISTS idx_user_directives_book ON user_directives(book_id)`)
+        // 补充高频查询索引
+        this.database.exec(`CREATE INDEX IF NOT EXISTS idx_cast_entries_book ON cast_entries(book_id)`)
+        this.database.exec(`CREATE INDEX IF NOT EXISTS idx_timeline_events_book_chapter ON timeline_events(book_id, chapter)`)
+        this.database.exec(`CREATE INDEX IF NOT EXISTS idx_foreshadow_entries_book ON foreshadow_entries(book_id)`)
+        this.database.exec(`CREATE INDEX IF NOT EXISTS idx_relationship_entries_book ON relationship_entries(book_id)`)
+        this.database.exec(`CREATE INDEX IF NOT EXISTS idx_state_changes_book_chapter ON state_changes(book_id, chapter)`)
+        this.database.exec(`CREATE INDEX IF NOT EXISTS idx_summaries_book_type ON summaries(book_id, type)`)
+        this.database.exec(`CREATE INDEX IF NOT EXISTS idx_user_directives_book ON user_directives(book_id)`)
 
-      version = 3
-    }
+        version = 3
+      }
 
-    if (version < 4) {
-      // 创建 chapter_audits 表（兼容旧库）
-      this.database.exec(`CREATE TABLE IF NOT EXISTS chapter_audits (book_id TEXT NOT NULL, chapter INTEGER NOT NULL, reviewed_at TEXT NOT NULL, review_data TEXT DEFAULT '{}', content_hash TEXT DEFAULT '', PRIMARY KEY (book_id, chapter))`)
-      if (!hasColumn('chapter_audits', 'content_hash')) this.database.exec('ALTER TABLE chapter_audits ADD COLUMN content_hash TEXT DEFAULT ""')
-      version = 4
-    }
+      if (version < 4) {
+        // 创建 chapter_audits 表（兼容旧库）
+        this.database.exec(`CREATE TABLE IF NOT EXISTS chapter_audits (book_id TEXT NOT NULL, chapter INTEGER NOT NULL, reviewed_at TEXT NOT NULL, review_data TEXT DEFAULT '{}', content_hash TEXT DEFAULT '', PRIMARY KEY (book_id, chapter))`)
+        if (!hasColumn('chapter_audits', 'content_hash')) this.database.exec(`ALTER TABLE chapter_audits ADD COLUMN content_hash TEXT DEFAULT ''`)
+        version = 4
+      }
 
-    this.database.prepare('INSERT OR REPLACE INTO _meta VALUES (?, ?)').run('schema_version', String(version))
+      if (version < 5) {
+        // 修复历史库中 SCHEMA_SQL 与迁移列漂移导致的 content_hash 缺失
+        this.database.exec(`CREATE TABLE IF NOT EXISTS chapter_audits (book_id TEXT NOT NULL, chapter INTEGER NOT NULL, reviewed_at TEXT NOT NULL, review_data TEXT DEFAULT '{}', content_hash TEXT DEFAULT '', PRIMARY KEY (book_id, chapter))`)
+        if (!hasColumn('chapter_audits', 'content_hash')) this.database.exec(`ALTER TABLE chapter_audits ADD COLUMN content_hash TEXT DEFAULT ''`)
+        version = 5
+      }
+
+      this.database.prepare('INSERT OR REPLACE INTO _meta VALUES (?, ?)').run('schema_version', String(version))
+    })()
   }
 
   close() { this.database.close() }

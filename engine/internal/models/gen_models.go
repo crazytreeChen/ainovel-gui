@@ -9,12 +9,13 @@ import (
 	"fmt"
 	"log"
 	"math"
-	"net/http"
 	"os"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/crazytreeChen/ainovel-engine/internal/netguard"
 )
 
 const (
@@ -78,7 +79,7 @@ type entry struct {
 }
 
 func main() {
-	client := &http.Client{Timeout: 30 * time.Second}
+	client := netguard.NewClient(30 * time.Second)
 	resp, err := client.Get(openRouterURL)
 	if err != nil {
 		log.Fatalf("fetch: %v", err)

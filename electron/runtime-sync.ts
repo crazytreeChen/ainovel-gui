@@ -1,26 +1,28 @@
-export {}
+import { chapterSyncKey } from './workspace-save'
 
 function createRuntimeSync({ state, getDB, findActiveBookDir, readStoreJSON, planningSync, log, onPlanningComplete }: any) {
   let timer: ReturnType<typeof setInterval> | null = null
   let active = false
   let chapterMtimes: Record<string, number> = {}
   let draftMtimes: Record<string, number> = {}
-  let lastPhase = ''
+  const lastPhaseByBook = new Map<string, string>()
 
   function start() {
     if (active) return
     active = true
+    log.info('runtime-sync:start', { bookId: state.runtimeSyncBookId || '', dir: state.runtimeSyncDir || '' })
     try { syncNow() } catch (error: any) { log.error('runtime-sync:immediate', error) }
     timer = setInterval(syncNow, 10000)
   }
 
   function stop() {
+    if (active) log.info('runtime-sync:stop', { bookId: state.runtimeSyncBookId || '' })
     active = false
     if (timer) clearInterval(timer)
     timer = null
     chapterMtimes = {}
     draftMtimes = {}
-    lastPhase = ''
+    lastPhaseByBook.clear()
     planningSync.reset()
   }
 
@@ -38,6 +40,7 @@ function createRuntimeSync({ state, getDB, findActiveBookDir, readStoreJSON, pla
         if (chapterMtimes[filePath] === mtime) continue
         const chapter = parseInt(file.replace('.md', ''), 10)
         if (Number.isNaN(chapter)) continue
+        if (db.getConfig(chapterSyncKey(bookId, chapter, 'final')) === true) continue
         const content = readFileSync(filePath, 'utf8')
         const planned = planningSync.lookupTitle(chapter)
         const firstLine = content.split('\n')[0]?.replace(/^#\s*/, '').trim() || ''
@@ -63,7 +66,8 @@ function createRuntimeSync({ state, getDB, findActiveBookDir, readStoreJSON, pla
         if (draftMtimes[filePath] === mtime) continue
         if (file.endsWith('.draft.md')) {
           const chapter = parseInt(file.replace('.draft.md', ''), 10)
-          if (!Number.isNaN(chapter)) db.saveDraft(bookId, chapter, readFileSync(filePath, 'utf8'))
+          if (Number.isNaN(chapter) || db.getConfig(chapterSyncKey(bookId, chapter, 'draft')) === true) continue
+          db.saveDraft(bookId, chapter, readFileSync(filePath, 'utf8'))
         } else if (file.endsWith('.plan.json')) {
           try { db.saveChapterPlan(bookId, JSON.parse(readFileSync(filePath, 'utf8'))) }
           catch { continue }
@@ -99,16 +103,21 @@ function createRuntimeSync({ state, getDB, findActiveBookDir, readStoreJSON, pla
       const progress = readStoreJSON('meta/progress.json', runtimeDir)
       if (!progress) return
       saveProgress(bookId, progress, db)
+      const nextPhase = String(progress.phase || '')
+      const lastPhase = lastPhaseByBook.get(bookId) || ''
+      if (nextPhase !== lastPhase) {
+        log.info('runtime-sync:phase', { bookId, from: lastPhase || 'none', to: nextPhase || 'none', flow: progress.flow || '', chapter: progress.current_chapter || 0 })
+      }
       const previousPhaseWasPlanning = ['init', 'premise', 'outline'].includes(lastPhase)
-      if (progress.phase === 'writing' && previousPhaseWasPlanning) onPlanningComplete(bookId)
-      lastPhase = progress.phase || ''
+      if (progress.phase === 'writing' && previousPhaseWasPlanning &&
+          state.runtimeSyncBookId === bookId && state.runtimeSyncDir === runtimeDir) onPlanningComplete(bookId)
+      lastPhaseByBook.set(bookId, nextPhase)
     } catch (error: any) { log.error('runtime-sync:progress', error) }
   }
 
-  function syncNow() {
-    if (!state.mainWindow || state.mainWindow.isDestroyed()) return
-    const runtimeDir = state.runtimeSyncDir
-    const bookId = state.runtimeSyncBookId
+  function syncNow(target?: { bookId: string; runtimeDir: string }) {
+    const runtimeDir = target?.runtimeDir || state.runtimeSyncDir
+    const bookId = target?.bookId || state.runtimeSyncBookId
     if (!runtimeDir || !bookId) return
     const bookDir = findActiveBookDir(runtimeDir)
     if (!bookDir) return
@@ -119,13 +128,14 @@ function createRuntimeSync({ state, getDB, findActiveBookDir, readStoreJSON, pla
     syncDrafts(bookDir, bookId, db)
     syncProgress(runtimeDir, bookId, db)
     try {
-      if (state.mainWindow && !state.mainWindow.isDestroyed()) {
+      if (state.runtimeSyncBookId === bookId && state.runtimeSyncDir === runtimeDir &&
+          state.mainWindow && !state.mainWindow.isDestroyed()) {
         state.mainWindow.webContents.send('runtime-update', { type: 'sync', timestamp: Date.now() })
       }
     } catch (error: any) { log.error('runtime-sync:push', error) }
   }
 
-  function resetPhase() { lastPhase = '' }
+  function resetPhase() { lastPhaseByBook.clear() }
 
   return { start, stop, syncNow, resetPhase }
 }

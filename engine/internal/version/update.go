@@ -13,6 +13,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/crazytreeChen/ainovel-engine/internal/netguard"
 )
 
 type UpdateOptions struct {
@@ -51,7 +53,7 @@ func Update(ctx context.Context, opts UpdateOptions) (*UpdateResult, error) {
 	}
 	client := opts.Client
 	if client == nil {
-		client = &http.Client{Timeout: 60 * time.Second}
+		client = netguard.NewClient(60 * time.Second)
 	}
 
 	rel, err := fetchRelease(ctx, client, opts.Repo, opts.TargetVersion)
@@ -92,7 +94,11 @@ func Update(ctx context.Context, opts UpdateOptions) (*UpdateResult, error) {
 
 func fetchRelease(ctx context.Context, client *http.Client, repo, target string) (*release, error) {
 	url := releaseURL(repo, target)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	validatedURL, err := netguard.ValidateURL(url)
+	if err != nil {
+		return nil, fmt.Errorf("query release: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, validatedURL.String(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -159,7 +165,11 @@ func assetSuffix() (string, error) {
 }
 
 func download(ctx context.Context, client *http.Client, url, dst string) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	validatedURL, err := netguard.ValidateURL(url)
+	if err != nil {
+		return fmt.Errorf("download release asset: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, validatedURL.String(), nil)
 	if err != nil {
 		return err
 	}
